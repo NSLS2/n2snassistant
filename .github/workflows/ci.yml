@@ -1,0 +1,74 @@
+# Lint (the committed pre-commit hooks), unit tests, and the local end-to-end
+# harness (a real JupyterHub with the router and the extension, fakes for the
+# sandbox launcher and Entra; see dev/README.md).
+name: CI
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache pre-commit environments
+        uses: actions/cache@v6
+        with:
+          path: /home/runner/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('pixi.lock', '.pre-commit-config.yaml') }}
+
+      - name: Setup Pixi
+        uses: prefix-dev/setup-pixi@ad1da6449d9e506fd127fd67ab2d054a769f6a94 # v0.11.2
+        with:
+          pixi-version: v0.83.0
+          environments: dev
+          locked: true
+
+      - name: Run pre-commit
+        run: pixi run --locked -e dev pre-commit run --all-files --show-diff-on-failure --color always
+
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Pixi
+        uses: prefix-dev/setup-pixi@ad1da6449d9e506fd127fd67ab2d054a769f6a94 # v0.11.2
+        with:
+          pixi-version: v0.83.0
+          environments: default
+          locked: true
+
+      - name: Unit tests
+        run: pixi run --locked test
+
+      - name: Server extension smoke test
+        run: pixi run --locked bash dev/smoke_server.sh
+
+      - name: End-to-end (local JupyterHub, fakes for the launcher and Entra)
+        # On Linux the sandbox's real per-user publish address 127.H1.H2.1 works
+        # without any alias, so the override used on macOS is cleared.
+        env:
+          N2SNASSISTANT_PUBLISH_ADDRESS: ""
+        run: pixi run --locked e2e
+
+      - name: Logs on failure
+        if: failure()
+        run: |
+          for f in dev/.run/e2e/hub.log dev/.run/e2e/entra.log dev/.run/standalone/server.log; do
+            if [ -f "$f" ]; then echo "=== $f"; tail -n 200 "$f"; fi
+          done

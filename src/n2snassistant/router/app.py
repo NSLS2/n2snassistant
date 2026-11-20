@@ -1,0 +1,212 @@
+"""The router: a Tornado application started by JupyterHub as a managed
+service (`c.JupyterHub.services`), serving the OpenCode web UI on its own host
+name. The Hub gives it JUPYTERHUB_API_TOKEN, JUPYTERHUB_API_URL,
+JUPYTERHUB_CLIENT_ID and JUPYTERHUB_OAUTH_CALLBACK_URL; everything else comes
+from the command line or N2SNASSISTANT_* variables.
+
+Example Hub configuration:
+
+    c.JupyterHub.services = [{
+        "name": "assistant",
+        "command": ["/opt/n2snassistant/bin/n2snassistant-router",
+                    "--port", "8443",
+                    "--public-url", "https://assistant-dev.nsls2.bnl.gov",
+                    "--hub-url", "https://jupyter-dev.nsls2.bnl.gov",
+                    "--ssl-cert", "/etc/pki/tls/certs/jupyter-dev.crt",
+                    "--ssl-key", "/etc/pki/tls/private/jupyter-dev.key",
+                    "--spawn-options", '{"profile": "opencode-saturn"}'],
+        "oauth_redirect_uri": "https://assistant-dev.nsls2.bnl.gov/_assistant/oauth_callback",
+        "oauth_client_allowed_scopes": [
+            "access:services!service=assistant",
+            "access:servers!user", "read:servers!user", "servers!user",
+        ],
+    }]
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import secrets
+import ssl
+import sys
+from dataclasses import dataclass, field
+
+from jupyterhub.services.auth import HubOAuth
+from tornado import web
+from tornado.httpserver import HTTPServer
+from tornado.log import app_log
+
+from .handlers import EntraCallback, Health, Logout, Main, OAuthCallback, Status
+from .hub import HubClient
+
+
+@dataclass
+class Options:
+    public_url: str
+    hub_url: str
+    hub_api_url: str
+    proxy_url: str
+    server_name: str = "oc"
+    spawn_options: dict = field(default_factory=dict)
+    signin: bool = True
+    login_domain: str = "bnl.gov"
+    signin_cache_seconds: int = 600
+    validate_cert: bool = True
+
+
+def _env(name: str, default: str | None = None) -> str | None:
+    return os.environ.get("N2SNASSISTANT_" + name, default)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="n2snassistant-router", description=__doc__.split("\n\n")[0])
+    # The firewall limits who can connect; the balancers are the only clients.
+    p.add_argument("--ip", default=_env("IP", "0.0.0.0"))  # noqa: S104
+    p.add_argument("--port", type=int, default=int(_env("PORT", "8443")))
+    p.add_argument(
+        "--public-url",
+        default=_env("PUBLIC_URL"),
+        required=_env("PUBLIC_URL") is None,
+        help="where browsers reach this service, e.g. https://assistant-dev.nsls2.bnl.gov",
+    )
+    p.add_argument(
+        "--hub-url",
+        default=_env("HUB_URL"),
+        required=_env("HUB_URL") is None,
+        help="the Hub's public URL, for the OAuth redirects, e.g. https://jupyter-dev.nsls2.bnl.gov",
+    )
+    p.add_argument(
+        "--hub-api-url",
+        default=_env("HUB_API_URL", os.environ.get("JUPYTERHUB_API_URL")),
+        help="the Hub REST API (default: JUPYTERHUB_API_URL)",
+    )
+    p.add_argument(
+        "--proxy-url",
+        default=_env("PROXY_URL"),
+        help="where the Hub proxy is reached for /user/... (default: --hub-url)",
+    )
+    p.add_argument(
+        "--server-name", default=_env("SERVER_NAME", "oc"), help="the user's named server"
+    )
+    p.add_argument(
+        "--spawn-options",
+        default=_env("SPAWN_OPTIONS", "{}"),
+        help='JSON passed when starting the server, e.g. {"profile": "opencode-saturn"}',
+    )
+    p.add_argument(
+        "--no-signin",
+        action="store_true",
+        default=_env("SIGNIN", "1") == "0",
+        help="do not require the Entra Assistant sign-in (API-key mode)",
+    )
+    p.add_argument(
+        "--login-domain",
+        default=_env("LOGIN_DOMAIN", "bnl.gov"),
+        help="appended to the Hub user name for Entra's login_hint; empty disables it",
+    )
+    p.add_argument("--ssl-cert", default=_env("SSL_CERT"))
+    p.add_argument("--ssl-key", default=_env("SSL_KEY"))
+    p.add_argument(
+        "--no-validate-cert",
+        action="store_true",
+        default=_env("VALIDATE_CERT", "1") == "0",
+        help="do not verify the Hub proxy's certificate (development only)",
+    )
+    p.add_argument(
+        "--cookie-secret-file",
+        default=_env("COOKIE_SECRET_FILE"),
+        help="file with the secret for this service's own cookies (default: random per start)",
+    )
+    p.add_argument("--debug", action="store_true")
+    return p.parse_args(argv)
+
+
+def make_app(args: argparse.Namespace) -> web.Application:
+    options = Options(
+        public_url=args.public_url.rstrip("/"),
+        hub_url=args.hub_url.rstrip("/"),
+        hub_api_url=args.hub_api_url,
+        proxy_url=(args.proxy_url or args.hub_url).rstrip("/"),
+        server_name=args.server_name,
+        spawn_options=json.loads(args.spawn_options),
+        signin=not args.no_signin,
+        login_domain=args.login_domain,
+        validate_cert=not args.no_validate_cert,
+    )
+    if args.cookie_secret_file:
+        with open(args.cookie_secret_file, "rb") as f:
+            cookie_secret = f.read().strip()
+    else:
+        cookie_secret = secrets.token_bytes(32)
+
+    # The handlers use the class singleton (HubAuthenticated.hub_auth), so the
+    # configured instance must be created through instance().
+    hub_auth = HubOAuth.instance(
+        api_url=options.hub_api_url,
+        hub_host=options.hub_url,
+        base_url="/",
+        oauth_redirect_uri=options.public_url + "/_assistant/oauth_callback",
+        cache_max_age=60,
+    )
+    if not os.environ.get("JUPYTERHUB_API_TOKEN"):
+        app_log.error("JUPYTERHUB_API_TOKEN is not set: start this service from JupyterHub")
+        sys.exit(2)
+
+    hub = HubClient(
+        options.hub_api_url,
+        options.proxy_url,
+        options.server_name,
+        validate_cert=options.validate_cert,
+    )
+    return web.Application(
+        [
+            (r"/_assistant/health", Health),
+            (r"/_assistant/oauth_callback", OAuthCallback),
+            (r"/_assistant/callback", EntraCallback),
+            (r"/_assistant/status", Status),
+            (r"/_assistant/logout", Logout),
+            (r"/(.*)", Main),
+        ],
+        hub_auth=hub_auth,
+        hub=hub,
+        assistant=options,
+        signin_cache={},
+        cookie_secret=cookie_secret,
+        xsrf_cookies=False,
+        debug=args.debug,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.debug else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+    app = make_app(args)
+    ssl_ctx = None
+    if args.ssl_cert:
+        ssl_ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        ssl_ctx.load_cert_chain(args.ssl_cert, args.ssl_key)
+    server = HTTPServer(app, ssl_options=ssl_ctx, xheaders=True, max_body_size=1 << 31)
+    server.listen(args.port, address=args.ip)
+    app_log.info(
+        "n2snassistant-router on %s:%s (%s) -> hub %s, proxy %s, server %r, sign-in %s",
+        args.ip,
+        args.port,
+        "https" if ssl_ctx else "http",
+        app.settings["assistant"].hub_url,
+        app.settings["assistant"].proxy_url,
+        app.settings["assistant"].server_name,
+        "on" if app.settings["assistant"].signin else "off",
+    )
+    asyncio.get_event_loop().run_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

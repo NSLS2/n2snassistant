@@ -1,0 +1,176 @@
+"""Proxy to the sandboxed OpenCode web server.
+
+jupyter-server-proxy's supervised handlers always connect to `localhost`. The
+bwopencode2 sandbox publishes on the user's own loopback address
+`127.H1.H2.1` instead (see `n2snassistant.publish`), so this subclass points
+the HTTP, event-stream and WebSocket paths there, and adds the server's
+password as Basic auth (`opencode:<password>`), which the browser never sees.
+
+The launcher is started once per Jupyter server, on first request, with:
+
+    BWOPENCODE2_SERVE_PASSWORD=<random>      the password, env only
+    BWOPENCODE2_SERVE_PORTS=<port>-<port>    one port, chosen here
+    N2SN_CREDS_DIR=<creds_dir>               where the token holder writes
+    bwopencode2 --serve-headless --serve-port <port> --n2c-token all
+
+`--serve-headless` is the quiet variant of `--serve` (n2snscripts): no links or
+password printed, a data directory of its own so the web server never shares a
+SQLite database with a terminal session on another host.
+"""
+
+from __future__ import annotations
+
+import base64
+import random
+import secrets
+import socket
+import sys
+
+from jupyter_server_proxy.handlers import ProxyHandler, SuperviseAndProxyHandler
+from tornado import web
+
+from ..publish import publish_address
+
+
+def free_port(address: str, port_range: str) -> int:
+    """A port of `port_range` (LO-HI) that is free on `address` right now; the
+    launcher checks again and refuses to start if it has been taken in between.
+    The range stays below the kernel's ephemeral range, as bwopencode2's own
+    does, so an outgoing connection never takes the port."""
+    lo, hi = (int(x) for x in port_range.split("-", 1))
+    ports = list(range(lo, hi + 1))
+    random.shuffle(ports)
+    for port in ports:
+        s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((address, port))
+            return port
+        except OSError:
+            continue
+        finally:
+            s.close()
+    raise web.HTTPError(503, f"no free port in {port_range} on {address}")
+
+
+class OpenCodeProxyHandler(SuperviseAndProxyHandler):
+    name = "opencode"
+    proxy_base = "opencode"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.mappath = {}
+
+    def initialize(self, state, config):
+        super().initialize(state)
+        self.assistant = config
+        if "password" not in state:
+            state["password"] = secrets.token_hex(24)
+            state["address"] = publish_address()
+            state["port"] = (
+                int(config.opencode_port)
+                if config.opencode_port
+                else free_port(state["address"], config.opencode_port_range)
+            )
+        self.host_allowlist = ["localhost", "127.0.0.1", state["address"]]
+
+    # The address the sandbox publishes on, instead of localhost.
+    @property
+    def address(self) -> str:
+        return self.state["address"]
+
+    @property
+    def port(self) -> int:
+        return self.state["port"]
+
+    def get_cmd(self):
+        # jupyter-server-proxy starts the process in the Jupyter server's own
+        # working directory; the launch module changes to the project directory
+        # first (bwopencode2 binds it read-write and refuses / and $HOME).
+        return [
+            sys.executable,
+            "-m",
+            "n2snassistant.server.launch",
+            self.assistant.opencode_cwd,
+            *self.assistant.launcher,
+            "--serve-headless",
+            "--serve-port",
+            str(self.port),
+            "--n2c-token",
+            "all",
+        ]
+
+    def get_env(self):
+        return {
+            "BWOPENCODE2_SERVE_PASSWORD": self.state["password"],
+            "BWOPENCODE2_SERVE_PORTS": f"{self.port}-{self.port}",
+            "N2SN_CREDS_DIR": self.assistant.creds_dir,
+            "AIFAPIM_TOKEN_FILE": f"{self.assistant.creds_dir}/{self.assistant.signin_api}/token",
+        }
+
+    def get_timeout(self):
+        return self.assistant.opencode_start_timeout
+
+    def get_request_headers_override(self):
+        cred = base64.b64encode(f"opencode:{self.state['password']}".encode()).decode("ascii")
+        return {"Authorization": f"Basic {cred}"}
+
+    async def _http_ready_func(self, p):
+        import aiohttp
+
+        url = f"http://{self.address}:{self.port}/global/health"
+        async with aiohttp.ClientSession() as session:
+            try:
+                async with session.get(url, allow_redirects=False) as resp:
+                    self.log.debug("opencode answered %s on %s", resp.status, url)
+                    return True
+            except aiohttp.ClientConnectionError:
+                return False
+
+    async def ensure_process(self):
+        # simpervisor restarts the launcher itself when it exits with an error.
+        # After a clean exit (the sandbox stopped on its own) jupyter-server-proxy
+        # would keep the dead handle for the life of the server and every later
+        # request would fail with 500: drop it, so this request starts a fresh
+        # one with a new port and password.
+        async with self.state["proc_lock"]:
+            proc = self.state.get("proc")
+            if proc is not None and not isinstance(proc, str) and not proc.running:
+                self.log.warning("opencode launcher exited (rc=%s); restarting", proc.returncode)
+                del self.state["proc"]
+                self.state["password"] = secrets.token_hex(24)
+                if not self.assistant.opencode_port:
+                    self.state["port"] = free_port(self.address, self.assistant.opencode_port_range)
+        await super().ensure_process()
+
+    # Route everything to the publish address rather than localhost. The
+    # intermediate classes (Named/LocalProxyHandler) only add `localhost`, so
+    # they are skipped and ProxyHandler is called with the address directly.
+    async def proxy(self, port, path):
+        await self.ensure_process()
+        if not path.startswith("/"):
+            path = "/" + path
+        return await ProxyHandler.proxy(self, self.address, port, path)
+
+    async def open(self, path):
+        await self.ensure_process()
+        if not path.startswith("/"):
+            path = "/" + path
+        return await ProxyHandler.proxy_open(self, self.address, self.port, path)
+
+    def check_xsrf_cookie(self):
+        # OpenCode's own API is behind the password; the Hub token or cookie
+        # already authenticated the request at `prepare`.
+        return
+
+    def write_error(self, status_code, **kwargs):
+        if status_code == 500 and "exc_info" in kwargs:
+            exc = kwargs["exc_info"][1]
+            if isinstance(exc, web.HTTPError) and "could not start" in str(exc.log_message or ""):
+                self.set_header("Content-Type", "text/plain; charset=utf-8")
+                self.finish(
+                    "The OpenCode server did not start in time. "
+                    "Check the Jupyter server log, then reload this page.\n"
+                )
+                return
+        super().write_error(status_code, **kwargs)

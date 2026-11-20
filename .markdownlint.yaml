@@ -1,0 +1,12 @@
+---
+# Markdown rules (n2sndocs ruleset).
+MD004:
+  style: dash # unordered lists use -
+MD013:
+  line_length: 80 # body lines; tables and code blocks exempt
+  tables: false
+  code_blocks: false
+MD026:
+  punctuation: ".,;:!。，；：！" # trailing punctuation in headings (? allowed)
+MD029:
+  style: one_or_ordered # ordered lists: all 1. or 1. 2. 3.

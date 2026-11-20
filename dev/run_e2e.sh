@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Local end-to-end run: JupyterHub (dummy auth, local process spawner) with the
+# router as a managed service, the extension in the single-user server, the
+# fake bwopencode2 and the fake Entra. Then dev/e2e_test.py drives it.
+#   pixi run e2e            # run the checks and stop everything
+#   KEEP=1 pixi run e2e     # leave it running to click through at http://127.0.0.1:8700
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Default only when unset: an empty value means "use the real 127.H1.H2.1".
+export N2SNASSISTANT_PUBLISH_ADDRESS="${N2SNASSISTANT_PUBLISH_ADDRESS-127.0.0.1}"
+run=dev/.run/e2e
+
+# Pieces of an earlier run (a Hub stopped with Ctrl-C leaves its proxy behind).
+stop_all() {
+    pkill -f "jupyterhub -f dev/jupyterhub_config.py" 2> /dev/null || true
+    pkill -9 -f "jupyterhub_config.py" 2> /dev/null || true
+    pkill -f "configurable-http-proxy.*18001" 2> /dev/null || true
+    pkill -f "n2snassistant-router --port 8700" 2> /dev/null || true
+    pkill -f "dev/fake_bwopencode2.py" 2> /dev/null || true
+    pkill -f "dev/fake_entra.py --port 8600" 2> /dev/null || true
+}
+stop_all
+sleep 0.5
+rm -rf "$run" && mkdir -p "$run"
+
+python dev/fake_entra.py --port 8600 > "$run/entra.log" 2>&1 &
+entra=$!
+jupyterhub -f dev/jupyterhub_config.py > "$run/hub.log" 2>&1 &
+hub=$!
+# shellcheck disable=SC2329  # run by the EXIT trap
+cleanup() {
+    kill "$hub" 2> /dev/null || true
+    wait "$hub" 2> /dev/null || true
+    kill "$entra" 2> /dev/null || true
+    stop_all
+}
+trap cleanup EXIT
+
+set +e
+python dev/e2e_test.py
+rc=$?
+set -e
+if [[ $rc -ne 0 ]]; then
+    echo "--- hub.log (tail)"
+    tail -60 "$run/hub.log"
+fi
+if [[ "${KEEP:-}" == 1 ]]; then
+    echo "Harness left running: http://127.0.0.1:8700 (user jdoe, any password). Ctrl-C to stop."
+    wait "$hub"
+fi
+exit $rc

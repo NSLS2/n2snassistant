@@ -1,0 +1,97 @@
+"""Sign-in and status endpoints of the server extension, under
+`{base_url}/assistant/`. The router on the Hub host calls them with the user's
+own Hub token; they are plain JSON APIs, never shown to a browser directly.
+
+    POST /assistant/auth/start   {"user": "<hub user>"}
+         -> {"authorize_url": ..., "state": ...}
+    POST /assistant/auth/finish  {"code": ..., "state": ...}
+         -> {"ok": true, "account": ...} | {"ok": false, "error": ...}
+    GET  /assistant/status
+         -> {"signed_in": ..., "account": ..., "tokens": ..., "opencode": {...}}
+    POST /assistant/auth/logout  -> {"ok": true}
+"""
+
+from __future__ import annotations
+
+import json
+
+from jupyter_server.base.handlers import APIHandler
+from tornado import web
+
+from .holder_client import HolderError
+
+
+class _AssistantAPI(APIHandler):
+    def initialize(self, config, state):
+        self.assistant = config
+        self.opencode_state = state
+
+    @property
+    def holder(self):
+        return self.assistant.holder
+
+    def body(self) -> dict:
+        if not self.request.body:
+            return {}
+        try:
+            data = json.loads(self.request.body)
+        except ValueError:
+            raise web.HTTPError(400, "body must be JSON") from None
+        if not isinstance(data, dict):
+            raise web.HTTPError(400, "body must be a JSON object")
+        return data
+
+    async def holder_call(self, op: str, **fields) -> dict:
+        try:
+            return await self.holder.call(op, **fields)
+        except HolderError as e:
+            raise web.HTTPError(503, f"token holder unavailable: {e}") from None
+
+
+class AuthStartHandler(_AssistantAPI):
+    @web.authenticated
+    async def post(self):
+        data = self.body()
+        user = data.get("user") or self.current_user_name()
+        reply = await self.holder_call("begin", expected_user=user)
+        self.finish(json.dumps(reply))
+
+    def current_user_name(self) -> str:
+        user = self.current_user
+        if isinstance(user, dict):
+            return user.get("name", "")
+        return getattr(user, "username", "") or getattr(user, "name", "")
+
+
+class AuthFinishHandler(_AssistantAPI):
+    @web.authenticated
+    async def post(self):
+        data = self.body()
+        code, state = data.get("code"), data.get("state")
+        if not code or not state:
+            raise web.HTTPError(400, "code and state are required")
+        reply = await self.holder_call("finish", code=code, state=state)
+        if not reply.get("ok"):
+            self.set_status(400)
+        self.finish(json.dumps(reply))
+
+
+class AuthLogoutHandler(_AssistantAPI):
+    @web.authenticated
+    async def post(self):
+        reply = await self.holder_call("logout")
+        self.finish(json.dumps(reply))
+
+
+class StatusHandler(_AssistantAPI):
+    @web.authenticated
+    async def get(self):
+        reply = await self.holder_call("status")
+        proc = self.opencode_state.get("proc")
+        reply["opencode"] = {
+            "running": proc is not None and getattr(proc, "running", True),
+            "port": self.opencode_state.get("port"),
+            "address": self.opencode_state.get("address"),
+        }
+        reply["signin_required"] = self.assistant.require_signin
+        self.finish(json.dumps(reply))

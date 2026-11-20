@@ -1,0 +1,3 @@
+[codespell]
+skip = pixi.lock,./.pixi,./.git
+uri-ignore-words-list = *

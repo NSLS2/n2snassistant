@@ -1,0 +1,41 @@
+# Local test harness
+
+Everything here runs on a developer machine with no access to NSLS-II hosts.
+Two things cannot run here and are replaced by fakes: the bubblewrap sandbox
+launcher and Microsoft Entra ID. Everything else is the real software
+(JupyterHub 5 with configurable-http-proxy, jupyter_server, jupyter-server-proxy,
+this package).
+
+| File | What |
+| --- | --- |
+| `fake_bwopencode2.py` | Stands in for `bwopencode2 --serve-headless --serve-port P --n2c-token all`: listens on the publish address, `/` and `/global/health` are open, `/api/*` need Basic auth `opencode:$BWOPENCODE2_SERVE_PASSWORD`, `/api/event` streams server-sent events, `/ws` echoes WebSocket messages, `/api/env` reports the environment it got (creds dir, token file present) |
+| `fake_entra.py` | The two Entra v2.0 endpoints the holder uses: `authorize` (redirects straight back with a code; honours `prompt=none` when `FAKE_ENTRA_NO_SESSION=1`) and `token` (authorization code with the PKCE check, refresh token with rotation). Signed-in user: `FAKE_ENTRA_USER`, default `jdoe@bnl.gov` |
+| `smoke_server.sh` | The server extension alone: a bare `jupyter server` + the two fakes, driven with curl. About 20 checks |
+| `jupyterhub_config.py`, `e2e_server_config/` | A local JupyterHub (dummy password sign-in, single-user servers as local processes, the router as a Hub-managed service on port 8700) and the extension settings its single-user servers read |
+| `run_e2e.sh`, `e2e_test.py` | Start the Hub and the fakes, then drive the whole chain like a browser: Hub OAuth, the starting page, the silent Entra sign-in, page, asset, API, SSE, WebSocket, CSRF refusals, logout. About 30 checks |
+
+## Running
+
+```bash
+pixi run bash dev/smoke_server.sh
+pixi run e2e               # all checks, then everything is stopped
+KEEP=1 pixi run e2e        # leave it up: http://127.0.0.1:8700, user jdoe, any password
+```
+
+Ports used: 18000 (Hub proxy), 18001 (proxy API), 18081 (Hub), 8700 (router),
+8600 (fake Entra), 8899 (smoke test server). State and logs go to `dev/.run/`
+(ignored by git). A run stops leftovers of an earlier one first.
+
+## The publish address on macOS
+
+The sandbox publishes on `127.H1.H2.1` (hashed from the uid). On Linux every
+`127.0.0.0/8` address works out of the box; macOS only has `127.0.0.1` on
+`lo0`. The harness therefore sets `N2SNASSISTANT_PUBLISH_ADDRESS=127.0.0.1`,
+which both the extension and the fake launcher honour. To test the real
+address on macOS instead:
+
+```bash
+addr="$(pixi run python -c 'from n2snassistant.publish import publish_address as p; print(p())')"
+sudo ifconfig lo0 alias "$addr"
+N2SNASSISTANT_PUBLISH_ADDRESS= pixi run e2e
+```
