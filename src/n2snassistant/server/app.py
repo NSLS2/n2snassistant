@@ -9,7 +9,7 @@ servers read), for example:
         "observability": "api://f29e2c47-ff24-40f8-be72-67e54b224234/access_as_user",
     }
     c.AssistantServerExtension.redirect_uri = "https://assistant-dev.nsls2.bnl.gov/_assistant/callback"
-    c.AssistantServerExtension.creds_dir = "/run/nsls2/{uid}/creds"
+    c.AssistantServerExtension.creds_dir = "/run/nsls2/{uid}/{job}/creds"
 
 Handlers (under the server's base_url, `/user/<name>/<server>/`):
 
@@ -74,10 +74,11 @@ class AssistantServerExtension(ExtensionApp):
 
     # -- token files ----------------------------------------------------------
     creds_dir = Unicode(
-        "/run/nsls2/{uid}/creds",
-        help="Where access-token files are written ({uid} and {user} are expanded). "
-        "Must be private to the user and have no world-writable ancestor, or "
-        "bwopencode2 refuses to mount the tokens.",
+        "/run/nsls2/{uid}/{job}/creds",
+        help="Where access-token files are written. {uid}, {user} and {job} are "
+        "expanded; {job} is the Slurm job id (SLURM_JOB_ID), or 'nojob'. Must be "
+        "private to the user and have no world-writable ancestor, or bwopencode2 "
+        "refuses to mount the tokens. The Slurm prolog makes /run/nsls2/<uid>/<job>.",
     ).tag(config=True)
 
     # -- OpenCode -------------------------------------------------------------
@@ -111,7 +112,11 @@ class AssistantServerExtension(ExtensionApp):
 
     def _expand(self, value: str) -> str:
         return os.path.expanduser(
-            value.format(uid=os.getuid(), user=os.environ.get("USER", str(os.getuid())))
+            value.format(
+                uid=os.getuid(),
+                user=os.environ.get("USER", str(os.getuid())),
+                job=os.environ.get("SLURM_JOB_ID", "nojob"),
+            )
         )
 
     def initialize_settings(self):

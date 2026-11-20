@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "n2snassistant"
-version = "0.1.0"
+version = "0.1.1"
 description = "OpenCode in the browser through JupyterHub: the Saturn-side Jupyter server extension and the Hub-side router"
 readme = "README.md"
 license = "BSD-3-Clause"
