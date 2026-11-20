@@ -36,3 +36,9 @@ pixi run -e dev lint   # pre-commit hooks
 ```
 
 See `dev/README.md` for the local end-to-end harness.
+
+## License
+
+BSD 3-Clause, see `LICENSE`. The software resulted from work developed under
+U.S. Government Contract No. DE-SC0012704; see `LICENSE_README` for the terms
+that apply.
