@@ -12,21 +12,23 @@ export N2SNASSISTANT_PUBLISH_ADDRESS="${N2SNASSISTANT_PUBLISH_ADDRESS-127.0.0.1}
 run=dev/.run/e2e
 
 # Pieces of an earlier run (a Hub stopped with Ctrl-C leaves its proxy behind).
+# Only processes of this checkout are matched (the patterns include its path),
+# so another checkout's harness is left alone.
+here="$(pwd)"
 stop_all() {
-    pkill -f "jupyterhub -f dev/jupyterhub_config.py" 2> /dev/null || true
-    pkill -9 -f "jupyterhub_config.py" 2> /dev/null || true
-    pkill -f "configurable-http-proxy.*18001" 2> /dev/null || true
-    pkill -f "n2snassistant-router --port 8700" 2> /dev/null || true
-    pkill -f "dev/fake_bwopencode2.py" 2> /dev/null || true
-    pkill -f "dev/fake_entra.py --port 8600" 2> /dev/null || true
+    pkill -f "jupyterhub -f ${here}/dev/jupyterhub_config.py" 2> /dev/null || true
+    pkill -f "${here}/.pixi/.*/configurable-http-proxy.*18001" 2> /dev/null || true
+    pkill -f "${here}/.pixi/.*/n2snassistant-router --port 8700" 2> /dev/null || true
+    pkill -f "${here}/dev/fake_bwopencode2.py" 2> /dev/null || true
+    pkill -f "${here}/dev/fake_entra.py --port 8600" 2> /dev/null || true
 }
 stop_all
 sleep 0.5
 rm -rf "$run" && mkdir -p "$run"
 
-python dev/fake_entra.py --port 8600 > "$run/entra.log" 2>&1 &
+python "${here}/dev/fake_entra.py" --port 8600 > "$run/entra.log" 2>&1 &
 entra=$!
-jupyterhub -f dev/jupyterhub_config.py > "$run/hub.log" 2>&1 &
+jupyterhub -f "${here}/dev/jupyterhub_config.py" > "$run/hub.log" 2>&1 &
 hub=$!
 # shellcheck disable=SC2329  # run by the EXIT trap
 cleanup() {

@@ -85,7 +85,7 @@ def main() -> int:
     loc = r.headers["Location"]
     q = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)
     check("prompt=none on first attempt", q.get("prompt") == ["none"], q)
-    check("login_hint", q.get("login_hint") == [f"{USER}@bnl.gov"], q)
+    check("login_hint", q.get("login_hint") == [f"{USER}@example.org"], q)
     check("pkce", q.get("code_challenge_method") == ["S256"], q)
     r = s.get(loc, allow_redirects=True)
     check(

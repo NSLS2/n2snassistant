@@ -7,9 +7,9 @@ providers:
   - Anthropic
 scope:
   human-authored: >
-    The design (the two planning canvases of 15 and 19 November 2026), the
-    decisions recorded in the module docstrings, and the review of every
-    commit before it is pushed.
+    The design (the planning notes of November 2026), the decisions recorded
+    in the module docstrings, and the review of every commit before it is
+    pushed.
   ai-assisted: >
     The code, tests and documentation were generated with OpenCode from the
     design and reviewed by a person. Each commit names its models in an

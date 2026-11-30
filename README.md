@@ -1,30 +1,54 @@
 # n2snassistant
 
-OpenCode in the browser through JupyterHub: the pieces that are not already
-provided by JupyterHub, jupyter-server-proxy or the `bwopencode2` sandbox
-launcher (NSLS2/n2snscripts).
+OpenCode's web UI in the browser, through JupyterHub, as the signed-in user,
+inside the `bwopencode2` sandbox (NSLS2/n2snscripts). This package holds the
+two pieces that JupyterHub, jupyter-server-proxy and the sandbox launcher do
+not provide.
 
 ## What is in here
 
 | Module | Runs on | As | What it does |
 | --- | --- | --- | --- |
-| `n2snassistant.server` | a compute node, inside the user's Jupyter server (a Slurm job) | the user | Starts `bwopencode2 --serve-headless`, proxies `/opencode/` to it with the server's password, and keeps the user's Entra ID tokens for the NSLS-II APIs in a helper process that writes access-token files for the sandbox |
+| `n2snassistant.server` | a compute node, inside the user's Jupyter server | the user | Starts `bwopencode2 --serve-headless`, proxies `/opencode/` to it with the server's password, and keeps the user's Entra ID tokens for the site's APIs in a helper process that writes short-lived access-token files for the sandbox to mount |
 | `n2snassistant.router` | the Hub host, as a Hub-managed service | a service account | Gives the OpenCode web UI its own host name: Hub OAuth sign-in with user-limited scopes, starts the user's named server, forwards HTTP, server-sent events and WebSockets through the Hub proxy with the user's own token, and relays the Entra sign-in to the user's server |
 
-The design is described in the two planning canvases (OpenCode in the browser
-via JupyterHub on Saturn; Tokens for OpenCode on Saturn) and summarised in the
-module docstrings.
+## Why
+
+- `opencode2 serve` cannot run under a path prefix (its page loads
+  `/_assets/...` and builds API URLs from the page origin), so it cannot live
+  at `/user/<name>/<server>/...` like other proxied apps. The router gives it a
+  host name of its own and maps every request to the user's server.
+- jupyter-server-proxy connects to `localhost` only; the sandbox publishes on
+  a per-user loopback address (`127.H1.H2.1`, a function of the uid). The
+  extension's handler connects there and adds the server's password, which the
+  browser never sees.
+- A batch job has no systemd user session and no `/run/user/<uid>`, so the
+  workstation token tool cannot run there. The extension's token holder does
+  the Entra sign-in (authorization code with PKCE, usually silent after the
+  Hub sign-in), keeps the refresh token in memory only, in a process other
+  processes of the user cannot read, and writes one-hour access tokens to a
+  private per-job directory the sandbox mounts read-only.
 
 ## Request path
 
 ```text
-browser -> HAProxy (assistant-dev.nsls2.bnl.gov:443)
-        -> router (Hub host :8443, Hub OAuth)
-        -> Hub proxy  /user/<name>/oc/opencode/<path>   (user's Hub token)
+browser -> load balancer (assistant.example.org:443)
+        -> router (Hub host, Hub OAuth)
+        -> Hub proxy  /user/<name>/<server>/opencode/<path>   (user's Hub token)
         -> user's Jupyter server on a compute node
              -> n2snassistant.server (adds Basic auth)
              -> bwopencode2 --serve-headless  (127.H1.H2.1:<port>, in the sandbox)
 ```
+
+## Configuration
+
+The router is started by the Hub (`c.JupyterHub.services`); see the docstring
+of `n2snassistant.router.app`. The extension is enabled by installing the
+package and configured in `jupyter_server_config.py`; see the docstring of
+`n2snassistant.server.app`. Both need, from the site: an Entra public client
+with the API scopes pre-authorised, a per-job private directory for the token
+files (a Slurm prolog, for example), and a launcher that understands
+`--serve-headless`.
 
 ## Development
 

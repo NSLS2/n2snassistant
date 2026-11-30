@@ -28,8 +28,10 @@ class FakeEntra:
         self.client_id = client_id
         self.redeemed = []
         self.refreshed = []
-        self.user = "jdoe@bnl.gov"
+        self.user = "jdoe@example.org"
         self.fail_refresh_with = None
+        # scope substring -> error: fail the refresh for that scope only
+        self.fail_scope_with: dict[str, str] = {}
         self.rotate = True
         self.n = 0
 
@@ -57,6 +59,9 @@ class FakeEntra:
         self.refreshed.append((refresh_token, scope))
         if self.fail_refresh_with:
             raise EntraError(self.fail_refresh_with, "refresh failed")
+        for needle, error in self.fail_scope_with.items():
+            if needle in scope:
+                raise EntraError(error, f"refused for {needle}")
         api_scope = [s for s in scope.split() if s.startswith("api://")][0]
         out = {"access_token": self._access(api_scope), "expires_in": 3600}
         if self.rotate:
@@ -103,6 +108,94 @@ def test_requires_configure():
     assert h.handle({"op": "status"}) == {"ok": False, "error": "not_configured"}
 
 
+def test_configure_requires_authority_and_client(tmp_path):
+    h = Holder(entra_factory=FakeEntra)
+    base = {"op": "configure", "scopes": {"a": "api://a/x"}, "redirect_uri": "https://r/cb"}
+    base["creds_dir"] = str(tmp_path / "c")
+    assert h.handle({**base, "client_id": "c"})["error"] == "authority_and_client_id_required"
+    assert (
+        h.handle({**base, "authority": "https://l/t"})["error"]
+        == "authority_and_client_id_required"
+    )
+    assert h.handle({**base, "authority": "https://l/t", "client_id": "c"}) == {"ok": True}
+
+
+def test_configure_is_refused_a_second_time(holder, tmp_path):
+    """A caller that can reach the socket must not be able to point the
+    stored refresh token at another authority."""
+    begin = holder.handle({"op": "begin"})
+    holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
+    reply = holder.handle(
+        {
+            "op": "configure",
+            "authority": "https://evil.example/t",
+            "client_id": "evil",
+            "scopes": {"aifapim": "api://gw/access_as_user"},
+            "redirect_uri": "https://evil.example/cb",
+            "creds_dir": str(tmp_path / "evil"),
+        }
+    )
+    assert reply == {"ok": False, "error": "already_configured"}
+    assert holder.entra.authority == "https://login.example/tenant"
+    holder.handle({"op": "refresh"})
+    assert all(rt.startswith("rt-") for rt, _ in holder.entra.refreshed)
+    assert not (tmp_path / "evil").exists()
+
+
+def test_token_files_exist_empty_before_signin_and_are_rewritten_in_place(holder, tmp_path):
+    """The sandbox bind-mounts the token file (its inode) at launch, so the
+    files must exist from the start and a new token must land in the same
+    inode, not in a renamed replacement."""
+    for name in ("aifapim", "observability"):
+        p = tmp_path / "creds" / name / "token"
+        assert p.exists() and p.read_text() == ""
+        assert oct(p.stat().st_mode & 0o777) == "0o600"
+    assert oct((tmp_path / "creds").stat().st_mode & 0o777) == "0o700"
+    p = tmp_path / "creds" / "aifapim" / "token"
+    inode = p.stat().st_ino
+    begin = holder.handle({"op": "begin"})
+    holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
+    first = p.read_text()
+    assert first and p.stat().st_ino == inode
+    holder.handle({"op": "refresh"})
+    assert p.read_text() != first and p.stat().st_ino == inode
+
+
+def test_finish_fails_when_a_scope_refuses_the_refresh_token(holder, tmp_path):
+    holder.entra.fail_scope_with = {"api://obs": "invalid_grant"}
+    begin = holder.handle({"op": "begin"})
+    reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
+    assert reply["ok"] is False
+    assert reply["error"] == "invalid_grant"
+    status = holder.handle({"op": "status"})
+    assert status["signed_in"] is False and status["account"] is None
+    # Nothing half-signed-in is left behind.
+    assert (tmp_path / "creds" / "aifapim" / "token").read_text() == ""
+
+
+def test_finish_refuses_an_old_state(holder, clock):
+    begin = holder.handle({"op": "begin"})
+    clock.t += 601
+    reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
+    assert reply == {"ok": False, "error": "expired_state"}
+
+
+def test_logout_forgets_pending_signins(holder):
+    begin = holder.handle({"op": "begin"})
+    holder.handle({"op": "logout"})
+    reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
+    assert reply == {"ok": False, "error": "unknown_state"}
+
+
+def test_unexpected_errors_do_not_escape(holder):
+    assert holder.handle({"op": "finish", "code": "x", "state": ["not", "a", "string"]}) == {
+        "ok": False,
+        "error": "unknown_state",
+    }
+    reply = holder.handle({"op": "begin", "expected_user": {"a": object()}})
+    assert reply.get("ok") is not False or reply["error"] == "internal"
+
+
 def test_begin_builds_pkce_authorize_url(holder):
     reply = holder.handle({"op": "begin", "expected_user": "jdoe"})
     url = urllib.parse.urlparse(reply["authorize_url"])
@@ -129,7 +222,7 @@ def test_finish_writes_tokens_and_keeps_refresh_token_private(holder, tmp_path):
     begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
     reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
     assert reply["ok"], reply
-    assert reply["account"]["username"] == "jdoe@bnl.gov"
+    assert reply["account"]["username"] == "jdoe@example.org"
     assert set(reply["tokens"]) == {"aifapim", "observability"}
     for name in ("aifapim", "observability"):
         p = tmp_path / "creds" / name / "token"
@@ -160,13 +253,13 @@ def test_finish_bad_code_reports_entra_error(holder):
 
 def test_finish_refuses_another_account(holder, tmp_path):
     holder.entra = FakeEntra("https://login.example/tenant", "client-1")
-    holder.entra.user = "someoneelse@bnl.gov"
+    holder.entra.user = "someoneelse@example.org"
     begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
     reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
     assert reply["ok"] is False
     assert reply["error"] == "wrong_account"
     assert holder.handle({"op": "status"})["signed_in"] is False
-    assert not (tmp_path / "creds").exists()
+    assert (tmp_path / "creds" / "aifapim" / "token").read_text() == ""
 
 
 def test_tick_refreshes_only_when_near_expiry_and_rotates(holder, clock):
@@ -198,11 +291,14 @@ def test_dead_refresh_token_requires_new_signin(holder, clock):
     assert status["last_error"]["error"] == "invalid_grant"
 
 
-def test_logout_removes_files(holder, tmp_path):
+def test_logout_empties_files(holder, tmp_path):
     begin = holder.handle({"op": "begin"})
     holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
+    p = tmp_path / "creds" / "aifapim" / "token"
+    inode = p.stat().st_ino
     assert holder.handle({"op": "logout"}) == {"ok": True}
-    assert not (tmp_path / "creds" / "aifapim" / "token").exists()
+    # Still mounted in the sandbox: emptied, not removed.
+    assert p.exists() and p.read_text() == "" and p.stat().st_ino == inode
     assert holder.handle({"op": "status"})["signed_in"] is False
 
 
@@ -221,6 +317,7 @@ def test_serve_speaks_line_protocol(tmp_path):
     assert call(
         {
             "op": "configure",
+            "authority": "https://login.example/tenant",
             "client_id": "c",
             "scopes": {"aifapim": "api://gw/x"},
             "redirect_uri": "https://r/cb",
@@ -230,6 +327,8 @@ def test_serve_speaks_line_protocol(tmp_path):
     b = call({"op": "begin", "expected_user": "jdoe"})
     assert call({"op": "finish", "code": "good-code", "state": b["state"]})["ok"]
     f.write(b"not json\n")
+    assert json.loads(f.readline()) == {"ok": False, "error": "bad_json"}
+    f.write(b"[1, 2]\n")
     assert json.loads(f.readline()) == {"ok": False, "error": "bad_json"}
     f.close()  # the socket's fd stays open until every makefile() object is closed
     parent.close()

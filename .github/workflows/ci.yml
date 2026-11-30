@@ -15,10 +15,13 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
+          # The whole history, for the secrets scan.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Cache pre-commit environments
@@ -37,9 +40,14 @@ jobs:
       - name: Run pre-commit
         run: pixi run --locked -e dev pre-commit run --all-files --show-diff-on-failure --color always
 
+      - name: Scan the whole history for secrets
+        if: ${{ !cancelled() }}
+        run: pixi run --locked -e dev pre-commit run gitleaks-history --hook-stage manual --all-files --color always
+
   test:
     name: Tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - name: Checkout code
         uses: actions/checkout@v7

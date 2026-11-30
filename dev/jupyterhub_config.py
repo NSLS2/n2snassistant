@@ -56,6 +56,8 @@ c.JupyterHub.services = [
             "http://127.0.0.1:8700",
             "--hub-url",
             "http://127.0.0.1:18000",
+            "--login-domain",
+            "example.org",
             "--debug",
         ],
         "oauth_redirect_uri": "http://127.0.0.1:8700/_assistant/oauth_callback",

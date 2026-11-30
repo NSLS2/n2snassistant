@@ -38,10 +38,15 @@ class HubClient:
             body=body,
             validate_cert=self.validate_cert,
             request_timeout=30,
+            # A redirect from the user's own server must not make the Hub host
+            # fetch somewhere else with the user's token.
+            follow_redirects=False,
         )
         try:
             resp = await self.http.fetch(req)
         except HTTPClientError as e:
+            if e.code == 599:
+                raise HubError(502, f"unreachable: {e}") from None
             detail = e.response.body.decode("utf-8", "replace") if e.response else str(e)
             try:
                 detail = json.loads(detail).get("message", detail)

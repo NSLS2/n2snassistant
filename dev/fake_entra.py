@@ -9,7 +9,7 @@ holder and the router use.
     POST /<tenant>/oauth2/v2.0/token       authorization_code with PKCE check,
                                            refresh_token with rotation
 
-The signed-in user is FAKE_ENTRA_USER (default jdoe@bnl.gov). Tokens are
+The signed-in user is FAKE_ENTRA_USER (default jdoe@example.org). Tokens are
 unsigned JWTs whose `aud` is the requested api:// resource.
 """
 
@@ -28,7 +28,7 @@ import urllib.parse
 
 from tornado import web
 
-USER = os.environ.get("FAKE_ENTRA_USER", "jdoe@bnl.gov")
+USER = os.environ.get("FAKE_ENTRA_USER", "jdoe@example.org")
 CODES: dict[str, dict] = {}
 REFRESH: dict[str, dict] = {}
 

@@ -3814,8 +3814,8 @@ packages:
   - tornado>=6.3
   - traitlets>=5
   - jupyter-server>=2.10 ; extra == 'server'
-  - jupyter-server-proxy>=4.1 ; extra == 'server'
-  - jupyterhub>=4 ; extra == 'router'
+  - jupyter-server-proxy>=4.2 ; extra == 'server'
+  - jupyterhub>=5 ; extra == 'router'
   - pytest>=8 ; extra == 'test'
   - pytest-asyncio>=0.23 ; extra == 'test'
   - requests ; extra == 'test'

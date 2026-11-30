@@ -3,13 +3,17 @@
 Configure it in `jupyter_server_config.py` (the file the Hub's single-user
 servers read), for example:
 
-    c.AssistantServerExtension.client_id = "<NSLS-II Assistant sign-in app id>"
+    c.AssistantServerExtension.authority = "https://login.microsoftonline.com/<tenant id>"
+    c.AssistantServerExtension.client_id = "<public client application id>"
     c.AssistantServerExtension.scopes = {
-        "aifapim": "api://<gateway app id>/access_as_user",
-        "observability": "api://f29e2c47-ff24-40f8-be72-67e54b224234/access_as_user",
+        "aifapim": "api://<gateway application id>/access_as_user",
+        "observability": "api://<observability application id>/access_as_user",
     }
-    c.AssistantServerExtension.redirect_uri = "https://assistant-dev.nsls2.bnl.gov/_assistant/callback"
-    c.AssistantServerExtension.creds_dir = "/run/nsls2/{uid}/{job}/creds"
+    c.AssistantServerExtension.redirect_uri = "https://assistant.example.org/_assistant/callback"
+    c.AssistantServerExtension.creds_dir = "/run/example/{uid}/{job}/creds"
+
+The sign-in is off until `client_id` is set; OpenCode then relies on whatever
+its managed configuration provides (an API key).
 
 Handlers (under the server's base_url, `/user/<name>/<server>/`):
 
@@ -26,7 +30,6 @@ from jupyter_server.extension.application import ExtensionApp
 from traitlets import Bool, Dict, Int, List, Unicode, default
 
 from .auth import AuthFinishHandler, AuthLogoutHandler, AuthStartHandler, StatusHandler
-from .holder import DEFAULT_AUTHORITY
 from .holder_client import TokenHolderClient
 from .opencode import OpenCodeProxyHandler
 
@@ -37,8 +40,9 @@ class AssistantServerExtension(ExtensionApp):
 
     # -- Entra ----------------------------------------------------------------
     authority = Unicode(
-        DEFAULT_AUTHORITY,
-        help="Entra authority (https://login.microsoftonline.com/<tenant>).",
+        "",
+        help="Entra authority, https://login.microsoftonline.com/<tenant id>. Required "
+        "when client_id is set.",
     ).tag(config=True)
     client_id = Unicode(
         "",
@@ -56,7 +60,13 @@ class AssistantServerExtension(ExtensionApp):
     signin_api = Unicode(
         "aifapim",
         help="The API whose scope is requested at sign-in; the others come from the "
-        "refresh token. Also the token the aifapim-entra plugin is pointed at.",
+        "refresh token. Its token file is also named in token_file_env for OpenCode.",
+    ).tag(config=True)
+    token_file_env = Unicode(
+        "AIFAPIM_TOKEN_FILE",
+        help="Environment variable, set for the launcher, naming the signin_api token "
+        "file (read by the OpenCode plugin that sends it to the model gateway). "
+        "Empty sets nothing.",
     ).tag(config=True)
     redirect_uri = Unicode(
         "",
@@ -74,11 +84,13 @@ class AssistantServerExtension(ExtensionApp):
 
     # -- token files ----------------------------------------------------------
     creds_dir = Unicode(
-        "/run/nsls2/{uid}/{job}/creds",
-        help="Where access-token files are written. {uid}, {user} and {job} are "
-        "expanded; {job} is the Slurm job id (SLURM_JOB_ID), or 'nojob'. Must be "
-        "private to the user and have no world-writable ancestor, or bwopencode2 "
-        "refuses to mount the tokens. The Slurm prolog makes /run/nsls2/<uid>/<job>.",
+        "",
+        help="Where access-token files are written, for example "
+        "/run/example/{uid}/{job}/creds. {uid}, {user} and {job} are expanded; {job} "
+        "is the batch job id (SLURM_JOB_ID), or 'nojob'. Required when client_id is "
+        "set. The directory and its ancestors must be private to the user (the "
+        "sandbox launcher refuses tokens under a world-writable directory such as "
+        "/tmp), so the site usually provides a per-job directory.",
     ).tag(config=True)
 
     # -- OpenCode -------------------------------------------------------------
@@ -96,8 +108,8 @@ class AssistantServerExtension(ExtensionApp):
     )
     opencode_port_range = Unicode(
         "24800-24899",
-        help="Ports to choose from (LO-HI) on the user's publish address. Kept apart from "
-        "bwopencode2's ssh range (24700-24709) and below the kernel's ephemeral range.",
+        help="Ports to choose from (LO-HI) on the user's publish address. Keep it apart "
+        "from the launcher's own --serve range and below the kernel's ephemeral range.",
     ).tag(config=True)
     opencode_start_timeout = Int(90, help="Seconds to wait for the web server.").tag(config=True)
     require_signin = Bool(
@@ -120,25 +132,32 @@ class AssistantServerExtension(ExtensionApp):
         )
 
     def initialize_settings(self):
-        self.creds_dir = self._expand(self.creds_dir)
+        if self.client_id and not (self.authority and self.creds_dir and self.redirect_uri):
+            raise ValueError(
+                "AssistantServerExtension: authority, creds_dir and redirect_uri are "
+                "required when client_id is set"
+            )
+        self.creds_dir = self._expand(self.creds_dir) if self.creds_dir else ""
         self.opencode_cwd = self._expand(self.opencode_cwd)
         launcher_env = os.environ.get("N2SNASSISTANT_LAUNCHER")
         if launcher_env:
             self.launcher = shlex.split(launcher_env)
-        self.holder = TokenHolderClient(
-            {
-                "authority": self.authority,
-                "client_id": self.client_id,
-                "scopes": dict(self.scopes),
-                "signin_api": self.signin_api,
-                "redirect_uri": self.redirect_uri,
-                "creds_dir": self.creds_dir,
-                "min_ttl": self.min_ttl,
-                "refresh_interval": self.refresh_interval,
-                "verify_claim": self.verify_claim,
-            },
-            log=self.log,
-        )
+        self.holder = None
+        if self.client_id:
+            self.holder = TokenHolderClient(
+                {
+                    "authority": self.authority,
+                    "client_id": self.client_id,
+                    "scopes": dict(self.scopes),
+                    "signin_api": self.signin_api,
+                    "redirect_uri": self.redirect_uri,
+                    "creds_dir": self.creds_dir,
+                    "min_ttl": self.min_ttl,
+                    "refresh_interval": self.refresh_interval,
+                    "verify_claim": self.verify_claim,
+                },
+                log=self.log,
+            )
         self.opencode_state = {}
         self.log.info(
             "n2snassistant: creds_dir=%s cwd=%s launcher=%s signin=%s",
@@ -163,7 +182,8 @@ class AssistantServerExtension(ExtensionApp):
         )
 
     async def stop_extension(self):
-        self.holder.stop()
+        if self.holder is not None:
+            self.holder.stop()
         proc = self.opencode_state.get("proc")
         if proc is not None and hasattr(proc, "kill"):
             try:

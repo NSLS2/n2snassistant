@@ -3,13 +3,16 @@ token in memory only, and writes short-lived access-token files for the
 NSLS-II APIs in the layout n2c-token uses (`<creds_dir>/<name>/token`).
 
 Why a separate process. The Jupyter server runs terminals and kernels as the
-same user, and on Saturn any process of a user may ptrace another one of theirs
-(`kernel.yama.ptrace_scope = 0`). The holder calls `prctl(PR_SET_DUMPABLE, 0)`
+same user, and on a host where same-user ptrace is allowed any process of the
+user may read another one's memory. The holder calls `prctl(PR_SET_DUMPABLE, 0)`
 first thing, which makes it unreadable through ptrace and `/proc/<pid>/mem` for
 every process of the same uid without CAP_SYS_PTRACE, and disables core dumps.
 The Jupyter server only ever sees the PKCE *challenge*, the authorization code
 (useless without the verifier, which never leaves this process) and the public
-facts about the tokens (who, until when).
+facts about the tokens (who, until when). What it can still do is drive the
+protocol below, so the protocol gives it no way to move a credential: the
+holder is configured once (authority, client, scopes, directory) before any
+credential exists and refuses to be configured again.
 
 Protocol. The parent passes one end of a `socketpair()` as an inherited file
 descriptor. Messages are JSON objects, one per line, request then reply:
@@ -43,16 +46,18 @@ import secrets
 import select
 import socket
 import sys
-import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 PR_SET_DUMPABLE = 4
-DEFAULT_TENANT = "89561e60-dc75-4c28-a1c9-2e8d8870196b"
-DEFAULT_AUTHORITY = "https://login.microsoftonline.com/" + DEFAULT_TENANT
 OIDC_SCOPES = ("openid", "profile", "offline_access")
+# A sign-in that is not finished within this time is forgotten.
+PENDING_MAX_AGE = 600.0
+# One token-endpoint request. The parent's call timeout must cover
+# (number of scopes + 1) of these; see holder_client.TokenHolderClient.
+ENTRA_TIMEOUT = 15.0
 
 
 def harden_process() -> None:
@@ -89,7 +94,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class EntraClient:
     """The token endpoint of one authority, for one public client."""
 
-    def __init__(self, authority: str, client_id: str, timeout: float = 20.0):
+    def __init__(self, authority: str, client_id: str, timeout: float = ENTRA_TIMEOUT):
         authority = authority.rstrip("/")
         parsed = urllib.parse.urlparse(authority)
         loopback = parsed.hostname in ("127.0.0.1", "localhost", "::1")
@@ -99,8 +104,7 @@ class EntraClient:
         self.authority = authority
         self.client_id = client_id
         self.timeout = timeout
-        # The default opener honours http(s)_proxy from the environment, which
-        # the compute nodes need to reach Entra.
+        # The default opener honours http(s)_proxy from the environment.
         self._opener = urllib.request.build_opener(_NoRedirect)
 
     @property
@@ -168,37 +172,56 @@ class EntraError(Exception):
 
 
 class TokenStore:
-    """Writes `<creds_dir>/<name>/token`, private, atomically."""
+    """Keeps `<creds_dir>/<name>/token` for every API.
 
-    def __init__(self, creds_dir: str):
+    The sandbox launcher bind-mounts each token *file* (the inode) when the
+    sandbox starts and expects it to be rewritten in place: a rename would
+    leave the sandbox with the old inode and a token that expires an hour
+    later. So every file is created, empty, as soon as the store is made (an
+    empty token is mounted and filled in later, which the launcher allows),
+    and a new token overwrites the same file. The directories are private
+    (0700) up to and including `creds_dir`; the parent is the per-job
+    directory the site provides.
+    """
+
+    def __init__(self, creds_dir: str, names: list[str]):
         self.creds_dir = creds_dir
+        self.names = list(names)
+        self._prepare()
+
+    def _prepare(self) -> None:
+        os.makedirs(self.creds_dir, mode=0o700, exist_ok=True)
+        os.chmod(self.creds_dir, 0o700)
+        for name in self.names:
+            d = os.path.join(self.creds_dir, name)
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            os.chmod(d, 0o700)
+            fd = os.open(self.path(name), os.O_WRONLY | os.O_CREAT, 0o600)
+            os.fchmod(fd, 0o600)
+            os.close(fd)
 
     def path(self, name: str) -> str:
         return os.path.join(self.creds_dir, name, "token")
 
     def write(self, name: str, token: str) -> str:
-        d = os.path.join(self.creds_dir, name)
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        os.chmod(d, 0o700)
-        fd, tmp = tempfile.mkstemp(prefix=".token.", dir=d)
+        path = self.path(name)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(token)
-            os.replace(tmp, self.path(name))
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-        return self.path(name)
+            data = token.encode("ascii")
+            while data:
+                n = os.write(fd, data)
+                data = data[n:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return path
 
-    def remove(self, name: str) -> None:
-        try:
-            os.unlink(self.path(name))
-        except FileNotFoundError:
-            pass
+    def clear(self, name: str) -> None:
+        """Empty the file (it stays mounted; an empty token is refused by the
+        plugin as not a token)."""
+        fd = os.open(self.path(name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.close(fd)
 
 
 class Holder:
@@ -233,6 +256,10 @@ class Holder:
         op = req.get("op")
         try:
             if op == "configure":
+                if self.configured:
+                    # Never again: a second configuration could point the
+                    # stored refresh token at another authority.
+                    return {"ok": False, "error": "already_configured"}
                 return self._configure(req)
             if not self.configured:
                 return {"ok": False, "error": "not_configured"}
@@ -252,22 +279,32 @@ class Holder:
         except EntraError as e:
             self.last_error = {"error": e.error, "detail": e.description, "at": self._now()}
             return {"ok": False, "error": e.error, "detail": e.description}
+        except Exception as e:  # noqa: BLE001
+            # A bad request or a failing disk must not end the process: the
+            # refresh token lives here and nowhere else.
+            self.last_error = {"error": "internal", "detail": str(e), "at": self._now()}
+            return {"ok": False, "error": "internal", "detail": type(e).__name__}
 
     def _configure(self, req: dict) -> dict:
-        self.entra = self._entra_factory(
-            req.get("authority") or DEFAULT_AUTHORITY, req["client_id"]
-        )
-        self.store = TokenStore(req["creds_dir"])
-        self.scopes = dict(req["scopes"])
-        if not self.scopes:
+        authority, client_id = req.get("authority"), req.get("client_id")
+        if not authority or not client_id:
+            return {"ok": False, "error": "authority_and_client_id_required"}
+        scopes = dict(req["scopes"])
+        if not scopes or not all(isinstance(v, str) and v for v in scopes.values()):
             return {"ok": False, "error": "no_scopes"}
-        self.signin_api = req.get("signin_api") or next(iter(self.scopes))
-        if self.signin_api not in self.scopes:
+        signin_api = req.get("signin_api") or next(iter(scopes))
+        if signin_api not in scopes:
             return {"ok": False, "error": "bad_signin_api"}
+        if not isinstance(req.get("redirect_uri"), str) or not req["redirect_uri"]:
+            return {"ok": False, "error": "redirect_uri_required"}
+        self.entra = self._entra_factory(authority, client_id)
+        self.store = TokenStore(req["creds_dir"], list(scopes))
+        self.scopes = scopes
+        self.signin_api = signin_api
         self.redirect_uri = req["redirect_uri"]
         self.min_ttl = int(req.get("min_ttl", self.min_ttl))
         self.refresh_interval = int(req.get("refresh_interval", self.refresh_interval))
-        self.verify_claim = req.get("verify_claim", self.verify_claim)
+        self.verify_claim = str(req.get("verify_claim", self.verify_claim))
         self.configured = True
         return {"ok": True}
 
@@ -277,8 +314,8 @@ class Holder:
         state = _b64url(secrets.token_bytes(24))
         now = self._now()
         # Forget sign-ins that were never finished.
-        self._pending = {s: p for s, p in self._pending.items() if now - p[2] < 600}
-        self._pending[state] = (verifier, req.get("expected_user", ""), now)
+        self._pending = {s: p for s, p in self._pending.items() if now - p[2] < PENDING_MAX_AGE}
+        self._pending[state] = (verifier, str(req.get("expected_user", "")), now)
         query = {
             "client_id": self.entra.client_id,
             "response_type": "code",
@@ -294,12 +331,18 @@ class Holder:
 
     def _finish(self, req: dict) -> dict:
         state = req.get("state", "")
+        if not isinstance(state, str):
+            return {"ok": False, "error": "unknown_state"}
         pending = self._pending.pop(state, None)
         if pending is None:
             return {"ok": False, "error": "unknown_state"}
-        verifier, expected_user, _ = pending
+        verifier, expected_user, started = pending
+        if self._now() - started > PENDING_MAX_AGE:
+            return {"ok": False, "error": "expired_state"}
         scope = " ".join((*OIDC_SCOPES, self.scopes[self.signin_api]))
-        result = self.entra.redeem_code(req.get("code", ""), verifier, self.redirect_uri, scope)
+        result = self.entra.redeem_code(
+            str(req.get("code", "")), verifier, self.redirect_uri, scope
+        )
         account = self._account_from(result)
         if expected_user and not self._same_user(account, expected_user):
             # Tokens for someone else than the Hub user: never kept.
@@ -315,6 +358,11 @@ class Holder:
         self._store_access(self.signin_api, result)
         # The other APIs come from the refresh token.
         self._refresh_all(force=False, only_missing=True)
+        if self._refresh_token is None:
+            # The refresh token was refused for one of them: not signed in.
+            err = self.last_error or {"error": "refresh_failed", "detail": ""}
+            self._logout()
+            return {"ok": False, "error": err["error"], "detail": err.get("detail", "")}
         self._next_tick = self._now() + self.refresh_interval
         return {"ok": True, "account": self.account, "tokens": self._public_tokens()}
 
@@ -329,8 +377,9 @@ class Holder:
     def _logout(self) -> None:
         self._refresh_token = None
         self.account = None
-        for name in list(self.tokens):
-            self.store.remove(name)
+        self._pending = {}
+        for name in self.scopes:
+            self.store.clear(name)
         self.tokens = {}
 
     # -- tokens -------------------------------------------------------------
@@ -381,7 +430,11 @@ class Holder:
                 errors.append((name, e))
                 if e.error in ("invalid_grant", "interaction_required"):
                     # The refresh token itself is dead: a new sign-in is needed.
-                    self.last_error = {"error": e.error, "detail": e.description, "at": now}
+                    self.last_error = {
+                        "error": e.error,
+                        "detail": f"{name}: {e.description}",
+                        "at": now,
+                    }
                     self._refresh_token = None
                     self.account = None
                     break
@@ -431,12 +484,17 @@ def serve(sock: socket.socket, holder: Holder | None = None) -> None:
                     continue
                 try:
                     req = json.loads(line)
+                    if not isinstance(req, dict):
+                        raise ValueError("not an object")
                 except ValueError:
                     reply = {"ok": False, "error": "bad_json"}
                 else:
                     reply = holder.handle(req)
                 sock.sendall(json.dumps(reply).encode("utf-8") + b"\n")
-        holder.tick()
+        try:
+            holder.tick()
+        except Exception as e:  # noqa: BLE001
+            holder.last_error = {"error": "internal", "detail": str(e), "at": holder._now()}
 
 
 def main(argv: list[str] | None = None) -> int:

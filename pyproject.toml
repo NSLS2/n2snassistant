@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "n2snassistant"
-version = "0.1.1"
-description = "OpenCode in the browser through JupyterHub: the Saturn-side Jupyter server extension and the Hub-side router"
+version = "0.0.1"
+description = "OpenCode in the browser through JupyterHub: a Jupyter server extension for the user's server and a router service for the Hub host"
 readme = "README.md"
 license = "BSD-3-Clause"
 requires-python = ">=3.11"
@@ -15,14 +15,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The user's Jupyter server on Saturn (the pixi server environment).
+# The user's Jupyter server (the single-user server environment).
 server = [
   "jupyter_server>=2.10",
-  "jupyter-server-proxy>=4.1",
+  "jupyter-server-proxy>=4.2",
 ]
 # The router on the Hub host (the JupyterHub virtualenv).
 router = [
-  "jupyterhub>=4",
+  "jupyterhub>=5",
 ]
 test = [
   "pytest>=8",
@@ -61,3 +61,4 @@ ignore = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

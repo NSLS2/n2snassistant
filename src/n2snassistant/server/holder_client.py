@@ -11,6 +11,8 @@ import socket
 import subprocess
 import sys
 
+from .holder import ENTRA_TIMEOUT
+
 
 class HolderError(Exception):
     pass
@@ -20,9 +22,15 @@ class TokenHolderClient:
     """Owns one holder child. Calls are serialised; the socket I/O is blocking
     and runs in the default executor so the server's loop is never held."""
 
-    def __init__(self, settings: dict, log: logging.Logger, timeout: float = 30.0):
+    def __init__(self, settings: dict, log: logging.Logger, timeout: float | None = None):
         self._settings = settings
         self._log = log
+        # One call may make one token request per scope plus the code
+        # redemption; a timeout here kills the holder and the refresh token
+        # with it, so it is generous. The holder's own per-request timeout
+        # (holder.ENTRA_TIMEOUT) keeps a single slow Entra call bounded.
+        if timeout is None:
+            timeout = (len(settings.get("scopes") or {}) + 2) * ENTRA_TIMEOUT + 10
         self._timeout = timeout
         self._proc: subprocess.Popen | None = None
         self._sock: socket.socket | None = None
@@ -43,8 +51,11 @@ class TokenHolderClient:
             or k in ("PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE")
         }
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # -I: no user site-packages, no PYTHON* variables, no current directory
+        # on the module path, so nothing the user (or a program of theirs)
+        # drops on the search path runs inside the holder.
         self._proc = subprocess.Popen(
-            [sys.executable, "-m", "n2snassistant.server.holder", str(child.fileno())],
+            [sys.executable, "-I", "-m", "n2snassistant.server.holder", str(child.fileno())],
             pass_fds=[child.fileno()],
             env=env,
             stdin=subprocess.DEVNULL,

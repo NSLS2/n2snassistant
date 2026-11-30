@@ -8,14 +8,15 @@ Example Hub configuration:
 
     c.JupyterHub.services = [{
         "name": "assistant",
-        "command": ["/opt/n2snassistant/bin/n2snassistant-router",
+        "command": ["n2snassistant-router",
                     "--port", "8443",
-                    "--public-url", "https://assistant-dev.nsls2.bnl.gov",
-                    "--hub-url", "https://jupyter-dev.nsls2.bnl.gov",
-                    "--ssl-cert", "/etc/pki/tls/certs/jupyter-dev.crt",
-                    "--ssl-key", "/etc/pki/tls/private/jupyter-dev.key",
-                    "--spawn-options", '{"profile": "opencode-saturn"}'],
-        "oauth_redirect_uri": "https://assistant-dev.nsls2.bnl.gov/_assistant/oauth_callback",
+                    "--public-url", "https://assistant.example.org",
+                    "--hub-url", "https://hub.example.org",
+                    "--ssl-cert", "/path/to/host.crt",
+                    "--ssl-key", "/path/to/host.key",
+                    "--login-domain", "example.org",
+                    "--spawn-options", '{"profile": "opencode"}'],
+        "oauth_redirect_uri": "https://assistant.example.org/_assistant/oauth_callback",
         "oauth_client_allowed_scopes": [
             "access:services!service=assistant",
             "access:servers!user", "read:servers!user", "servers!user",
@@ -53,7 +54,7 @@ class Options:
     server_name: str = "oc"
     spawn_options: dict = field(default_factory=dict)
     signin: bool = True
-    login_domain: str = "bnl.gov"
+    login_domain: str = ""
     signin_cache_seconds: int = 600
     validate_cert: bool = True
 
@@ -71,13 +72,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--public-url",
         default=_env("PUBLIC_URL"),
         required=_env("PUBLIC_URL") is None,
-        help="where browsers reach this service, e.g. https://assistant-dev.nsls2.bnl.gov",
+        help="where browsers reach this service, e.g. https://assistant.example.org",
     )
     p.add_argument(
         "--hub-url",
         default=_env("HUB_URL"),
         required=_env("HUB_URL") is None,
-        help="the Hub's public URL, for the OAuth redirects, e.g. https://jupyter-dev.nsls2.bnl.gov",
+        help="the Hub's public URL, for the OAuth redirects, e.g. https://hub.example.org",
     )
     p.add_argument(
         "--hub-api-url",
@@ -95,7 +96,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--spawn-options",
         default=_env("SPAWN_OPTIONS", "{}"),
-        help='JSON passed when starting the server, e.g. {"profile": "opencode-saturn"}',
+        help='JSON passed when starting the server, e.g. {"profile": "opencode"}',
     )
     p.add_argument(
         "--no-signin",
@@ -105,8 +106,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument(
         "--login-domain",
-        default=_env("LOGIN_DOMAIN", "bnl.gov"),
-        help="appended to the Hub user name for Entra's login_hint; empty disables it",
+        default=_env("LOGIN_DOMAIN", ""),
+        help="appended to the Hub user name for Entra's login_hint (user@domain); empty: no hint",
     )
     p.add_argument("--ssl-cert", default=_env("SSL_CERT"))
     p.add_argument("--ssl-key", default=_env("SSL_KEY"))
@@ -121,7 +122,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=_env("COOKIE_SECRET_FILE"),
         help="file with the secret for this service's own cookies (default: random per start)",
     )
-    p.add_argument("--debug", action="store_true")
+    p.add_argument(
+        "--max-body-mb",
+        type=int,
+        default=int(_env("MAX_BODY_MB", "64")),
+        help="largest request body accepted (MiB); also the ceiling for buffered replies",
+    )
+    p.add_argument("--debug", action="store_true", help="debug logging")
     return p.parse_args(argv)
 
 
@@ -177,7 +184,6 @@ def make_app(args: argparse.Namespace) -> web.Application:
         signin_cache={},
         cookie_secret=cookie_secret,
         xsrf_cookies=False,
-        debug=args.debug,
     )
 
 
@@ -192,7 +198,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.ssl_cert:
         ssl_ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         ssl_ctx.load_cert_chain(args.ssl_cert, args.ssl_key)
-    server = HTTPServer(app, ssl_options=ssl_ctx, xheaders=True, max_body_size=1 << 31)
+    server = HTTPServer(
+        app,
+        ssl_options=ssl_ctx,
+        # Behind the load balancer; the firewall keeps anyone else out.
+        xheaders=True,
+        max_body_size=args.max_body_mb << 20,
+    )
     server.listen(args.port, address=args.ip)
     app_log.info(
         "n2snassistant-router on %s:%s (%s) -> hub %s, proxy %s, server %r, sign-in %s",

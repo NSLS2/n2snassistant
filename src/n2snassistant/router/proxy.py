@@ -126,6 +126,8 @@ async def proxy_http(
         if e.code == 599:
             raise web.HTTPError(502, f"upstream unreachable: {e}") from None
         raise
+    except (OSError, httpclient.HTTPError) as e:
+        raise web.HTTPError(502, f"upstream unreachable: {e}") from None
     finally:
         client.close()
     if not getattr(stream, "_headers_sent", False):
@@ -141,8 +143,15 @@ class WebSocketRelay:
         self.handler = handler
         self.backend: websocket.WebSocketClientConnection | None = None
 
-    async def connect(self, url: str, token: str, subprotocols, validate_cert: bool = True):
-        headers = _forward_headers(self.handler.request, token, drop_cookies=set())
+    async def connect(
+        self,
+        url: str,
+        token: str,
+        subprotocols,
+        validate_cert: bool = True,
+        drop_cookies: set[str] = frozenset(),
+    ):
+        headers = _forward_headers(self.handler.request, token, drop_cookies)
         req = httpclient.HTTPRequest(url, headers=headers, validate_cert=validate_cert)
 
         def on_message(message):

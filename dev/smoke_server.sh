@@ -53,7 +53,9 @@ check "proxy SSE" 'data: {"tick": 2}' "$(curl -s "${auth[@]}" -H 'Accept: text/e
 env_json="$(curl -s "${auth[@]}" "${base}/opencode/api/env")"
 check "launcher cwd" "standalone/project" "$env_json"
 check "launcher creds dir" "standalone/creds" "$env_json"
-check "token file absent before sign-in" '"token_present": false' "$env_json"
+# The token files exist (empty) from the start, so the launcher can mount them.
+check "token file present (empty) before sign-in" '"token_present": true' "$env_json"
+check "... and empty" "0" "$(wc -c < "$run/creds/aifapim/token" | tr -d ' ')"
 
 # Sign-in: start -> follow the authorize URL at the fake Entra -> finish.
 start="$(curl -s "${auth[@]}" -X POST -H 'Content-Type: application/json' -d '{"user":"jdoe"}' "${base}/assistant/auth/start")"
@@ -64,24 +66,24 @@ location="$(curl -s -o /dev/null -w '%{redirect_url}' "${authorize_url}&prompt=n
 code="$(python -c 'import sys,urllib.parse as u;print(u.parse_qs(u.urlparse(sys.argv[1]).query)["code"][0])' "$location")"
 finish="$(curl -s "${auth[@]}" -X POST -H 'Content-Type: application/json' -d "{\"code\":\"$code\",\"state\":\"$state\"}" "${base}/assistant/auth/finish")"
 check "auth/finish ok" '"ok": true' "$finish"
-check "auth/finish account" 'jdoe@bnl.gov' "$finish"
+check "auth/finish account" 'jdoe@example.org' "$finish"
 status="$(curl -s "${auth[@]}" "${base}/assistant/status")"
 check "status signed in" '"signed_in": true' "$status"
 check "status has both tokens" '"observability"' "$status"
 mode() { stat -f '%Lp' "$1" 2> /dev/null || stat -c '%a' "$1"; }
 check "token file mode" "600" "$(mode "$run/creds/aifapim/token")"
 check "token dir mode" "700" "$(mode "$run/creds/aifapim")"
-check "token now visible to launcher" '"token_present": true' "$(curl -s "${auth[@]}" "${base}/opencode/api/env")"
+check "token now filled in" "yes" "$([[ -s "$run/creds/aifapim/token" ]] && echo yes || echo no)"
 # A replayed code is refused.
 again="$(curl -s "${auth[@]}" -X POST -H 'Content-Type: application/json' -d "{\"code\":\"$code\",\"state\":\"$state\"}" "${base}/assistant/auth/finish")"
 check "replayed state refused" 'unknown_state' "$again"
 # Logout removes the files.
 curl -s "${auth[@]}" -X POST "${base}/assistant/auth/logout" > /dev/null
-check "logout removes token" "missing" "$([[ -e "$run/creds/aifapim/token" ]] && echo present || echo missing)"
+check "logout empties token" "0" "$(wc -c < "$run/creds/aifapim/token" | tr -d ' ')"
 
 # A launcher that dies is started again (by simpervisor when it exited with an
 # error, by the extension on the next request when it exited cleanly).
-pkill -f "dev/fake_bwopencode2.py" || true
+pkill -f "$(pwd)/dev/fake_bwopencode2.py" || true
 sleep 1
 check "launcher restarted after exit" '"name": "fake-opencode"' "$(curl -s "${auth[@]}" "${base}/opencode/api/info")"
 

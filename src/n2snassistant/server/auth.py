@@ -42,6 +42,8 @@ class _AssistantAPI(APIHandler):
         return data
 
     async def holder_call(self, op: str, **fields) -> dict:
+        if self.holder is None:
+            raise web.HTTPError(404, "the sign-in is not enabled on this server")
         try:
             return await self.holder.call(op, **fields)
         except HolderError as e:
@@ -51,8 +53,12 @@ class _AssistantAPI(APIHandler):
 class AuthStartHandler(_AssistantAPI):
     @web.authenticated
     async def post(self):
-        data = self.body()
-        user = data.get("user") or self.current_user_name()
+        self.body()
+        # The account the tokens must belong to is the authenticated Hub user
+        # of this request, never a name the caller supplies.
+        user = self.current_user_name()
+        if not user:
+            raise web.HTTPError(403, "no authenticated user")
         reply = await self.holder_call("begin", expected_user=user)
         self.finish(json.dumps(reply))
 
@@ -68,7 +74,7 @@ class AuthFinishHandler(_AssistantAPI):
     async def post(self):
         data = self.body()
         code, state = data.get("code"), data.get("state")
-        if not code or not state:
+        if not isinstance(code, str) or not isinstance(state, str) or not code or not state:
             raise web.HTTPError(400, "code and state are required")
         reply = await self.holder_call("finish", code=code, state=state)
         if not reply.get("ok"):
@@ -86,7 +92,10 @@ class AuthLogoutHandler(_AssistantAPI):
 class StatusHandler(_AssistantAPI):
     @web.authenticated
     async def get(self):
-        reply = await self.holder_call("status")
+        if self.holder is None:
+            reply = {"signed_in": False, "account": None, "tokens": {}, "last_error": None}
+        else:
+            reply = await self.holder_call("status")
         proc = self.opencode_state.get("proc")
         reply["opencode"] = {
             "running": proc is not None and getattr(proc, "running", True),

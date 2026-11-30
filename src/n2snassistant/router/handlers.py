@@ -69,7 +69,8 @@ class Base(HubOAuthenticated, web.RequestHandler):
         if site is None:
             source = headers.get("Origin") or headers.get("Referer")
             if source:
-                if urllib.parse.urlparse(source).netloc == self.request.host:
+                parsed = urllib.parse.urlparse(source)
+                if parsed.netloc == self.request.host and parsed.scheme == self.request.protocol:
                     return
             elif self.request.method in ("GET", "HEAD", "OPTIONS"):
                 # No metadata at all (a non-browser client with the cookie):
@@ -142,7 +143,18 @@ class OAuthCallback(HubOAuthCallbackHandler):
 
 class Logout(Base):
     @web.authenticated
-    def get(self):
+    async def get(self):
+        # Sign the user out of the assistant on their server too (the holder
+        # forgets the refresh token and empties the token files), then drop
+        # this service's cookies.
+        if self.conf.signin:
+            try:
+                await self.hub.server_api(
+                    self.user_name, self.user_token, "/assistant/auth/logout", method="POST"
+                )
+            except HubError as e:
+                app_log.warning("assistant logout on the server failed: %s", e.message)
+        self.settings["signin_cache"].pop(self.user_name, None)
         self.hub_auth.clear_cookie(self)
         self.clear_cookie(SIGNIN_COOKIE)
         hub_logout = self.conf.hub_url.rstrip("/") + "/hub/logout"
@@ -264,8 +276,8 @@ class Main(Base, websocket.WebSocketHandler):
     # Browsers send the Hub cookie on the WebSocket upgrade; the Hub token is
     # then added for the hop to the user's server.
     def check_origin(self, origin):
-        host = urllib.parse.urlparse(origin).netloc
-        return host == self.request.host
+        parsed = urllib.parse.urlparse(origin)
+        return parsed.netloc == self.request.host and parsed.scheme == self.request.protocol
 
     def prepare(self):
         if self.current_user is None:
@@ -298,7 +310,14 @@ class Main(Base, websocket.WebSocketHandler):
         return await self.http(path)
 
     def target(self, path: str) -> str:
-        url = self.hub.server_url(self.user_name, "/opencode/" + path.lstrip("/"))
+        # Tornado hands the path decoded; it is quoted again so that a
+        # decoded "?" or "#" cannot change the upstream URL, and a path that
+        # climbs out of /opencode/ is refused.
+        segments = path.lstrip("/").split("/")
+        if any(seg in ("..", ".") for seg in segments):
+            raise web.HTTPError(400, "bad path")
+        quoted = "/".join(urllib.parse.quote(seg, safe="@:+,;=~!$&'()*-._") for seg in segments)
+        url = self.hub.server_url(self.user_name, "/opencode/" + quoted)
         if self.request.query:
             url += "?" + self.request.query
         return url
@@ -387,6 +406,7 @@ class Main(Base, websocket.WebSocketHandler):
                 self.user_token,
                 getattr(self, "_subprotocols", None),
                 validate_cert=self.conf.validate_cert,
+                drop_cookies={self.hub_auth.cookie_name, SIGNIN_COOKIE, "_xsrf"},
             )
         except Exception as e:  # noqa: BLE001
             app_log.warning("websocket to %s failed: %s", url, e)

@@ -25,11 +25,17 @@ import random
 import secrets
 import socket
 import sys
+import urllib.parse
 
 from jupyter_server_proxy.handlers import ProxyHandler, SuperviseAndProxyHandler
 from tornado import web
 
 from ..publish import publish_address
+from .holder_client import HolderError
+
+
+def _is_jupyter_cookie(name: str) -> bool:
+    return name == "_xsrf" or name.startswith(("jupyterhub-", "jupyter-", "__Host-jupyterhub"))
 
 
 def free_port(address: str, port_range: str) -> int:
@@ -101,33 +107,101 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
         ]
 
     def get_env(self):
-        return {
+        env = {
             "BWOPENCODE2_SERVE_PASSWORD": self.state["password"],
             "BWOPENCODE2_SERVE_PORTS": f"{self.port}-{self.port}",
-            "N2SN_CREDS_DIR": self.assistant.creds_dir,
-            "AIFAPIM_TOKEN_FILE": f"{self.assistant.creds_dir}/{self.assistant.signin_api}/token",
         }
+        if self.assistant.creds_dir:
+            env["N2SN_CREDS_DIR"] = self.assistant.creds_dir
+            if self.assistant.token_file_env:
+                env[self.assistant.token_file_env] = (
+                    f"{self.assistant.creds_dir}/{self.assistant.signin_api}/token"
+                )
+        return env
 
     def get_timeout(self):
         return self.assistant.opencode_start_timeout
+
+    def proxy_request_headers(self):
+        # The Jupyter cookies (the Hub's OAuth cookie, the server's own, the
+        # xsrf token) authenticate the user here; the sandbox must not see
+        # them. OpenCode's own cookies, if any, pass.
+        headers = super().proxy_request_headers()
+        cookie = headers.get("Cookie")
+        if cookie:
+            kept = [
+                c.strip()
+                for c in cookie.split(";")
+                if c.strip() and not _is_jupyter_cookie(c.strip().split("=", 1)[0])
+            ]
+            if kept:
+                headers["Cookie"] = "; ".join(kept)
+            else:
+                del headers["Cookie"]
+        return headers
 
     def get_request_headers_override(self):
         cred = base64.b64encode(f"opencode:{self.state['password']}".encode()).decode("ascii")
         return {"Authorization": f"Basic {cred}"}
 
+    def check_xsrf_cookie(self):
+        """Cross-site request protection for cookie-authenticated requests.
+
+        jupyter_server's own check wants an `_xsrf` token, which OpenCode's web
+        UI does not send. Token-authenticated requests (the router) need no
+        check; for a browser on the Hub's own host name the request must come
+        from this origin (Fetch Metadata, else Origin or Referer), and a
+        state-changing request without any of these is refused.
+        """
+        if getattr(self, "_token_authenticated", False):
+            return
+        if self.request.headers.get("Authorization", "").lower().startswith("token "):
+            return
+        headers = self.request.headers
+        site = headers.get("Sec-Fetch-Site")
+        if site in ("same-origin", "none"):
+            return
+        if site is None:
+            source = headers.get("Origin") or headers.get("Referer")
+            if source:
+                if urllib.parse.urlparse(source).netloc == self.request.host:
+                    return
+            elif self.request.method in ("GET", "HEAD", "OPTIONS"):
+                return
+        raise web.HTTPError(403, "cross-site request refused")
+
     async def _http_ready_func(self, p):
         import aiohttp
 
+        # Not "anything answers": the port could have been taken by another
+        # process between the free-port check and the launcher's bind, and
+        # the proxy would then send the password to it. OpenCode's health
+        # endpoint answers 200 with a JSON object that says it is healthy.
         url = f"http://{self.address}:{self.port}/global/health"
         async with aiohttp.ClientSession() as session:
             try:
                 async with session.get(url, allow_redirects=False) as resp:
-                    self.log.debug("opencode answered %s on %s", resp.status, url)
-                    return True
+                    if resp.status != 200:
+                        return False
+                    try:
+                        body = await resp.json(content_type=None)
+                    except ValueError:
+                        return False
+                    ok = isinstance(body, dict) and body.get("healthy") is True
+                    self.log.debug("opencode health on %s: %s", url, body)
+                    return ok
             except aiohttp.ClientConnectionError:
                 return False
 
     async def ensure_process(self):
+        # The token holder creates the (empty) token files, and the launcher
+        # bind-mounts them when the sandbox starts: the holder must be up
+        # before the launcher, whether or not the user has signed in yet.
+        if self.assistant.holder is not None and "proc" not in self.state:
+            try:
+                await self.assistant.holder.call("status")
+            except HolderError as e:
+                raise web.HTTPError(503, f"token holder unavailable: {e}") from None
         # simpervisor restarts the launcher itself when it exits with an error.
         # After a clean exit (the sandbox stopped on its own) jupyter-server-proxy
         # would keep the dead handle for the life of the server and every later
@@ -147,21 +221,18 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
     # intermediate classes (Named/LocalProxyHandler) only add `localhost`, so
     # they are skipped and ProxyHandler is called with the address directly.
     async def proxy(self, port, path):
+        # `port` was read before ensure_process, which may have restarted the
+        # launcher on another one: always use the current port.
         await self.ensure_process()
         if not path.startswith("/"):
             path = "/" + path
-        return await ProxyHandler.proxy(self, self.address, port, path)
+        return await ProxyHandler.proxy(self, self.address, self.port, path)
 
     async def open(self, path):
         await self.ensure_process()
         if not path.startswith("/"):
             path = "/" + path
         return await ProxyHandler.proxy_open(self, self.address, self.port, path)
-
-    def check_xsrf_cookie(self):
-        # OpenCode's own API is behind the password; the Hub token or cookie
-        # already authenticated the request at `prepare`.
-        return
 
     def write_error(self, status_code, **kwargs):
         if status_code == 500 and "exc_info" in kwargs:
