@@ -40,6 +40,26 @@ browser -> load balancer (assistant.example.org:443)
              -> bwopencode2 --serve-headless  (127.H1.H2.1:<port>, in the sandbox)
 ```
 
+## Sessions, sign-ins and job restarts
+
+- Each visit to the host name is one Hub OAuth sign-in (silent when the
+  browser already has a Hub session) and, when the server reports it is not
+  signed in, one Entra sign-in with `prompt=none` (silent while the Entra
+  session from the Hub login lasts; one prompt otherwise). The router asks
+  the server again for every new server start, so a new batch job always
+  gets a fresh sign-in; the refresh token lives only in that job's holder
+  process and is gone with it.
+- OpenCode's conversations, projects and provider sign-ins are in its own
+  database in the user's home (`opencode-web`, separate from the terminal
+  database), so they survive the job and are back when the router starts the
+  next server. An agent run interrupted by the job's end is not resumed.
+- The extension's endpoints under the user's server: `/opencode/...` (the
+  proxied web UI), `/assistant/auth/start`, `/assistant/auth/finish`,
+  `/assistant/auth/logout` and `/assistant/status` (JSON, for the router).
+  The router's own: `/_assistant/oauth_callback` (Hub OAuth),
+  `/_assistant/callback` (Entra), `/_assistant/status`, `/_assistant/logout`,
+  `/_assistant/health`.
+
 ## Configuration
 
 The router is started by the Hub (`c.JupyterHub.services`); see the docstring

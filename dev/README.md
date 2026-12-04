@@ -12,7 +12,7 @@ this package).
 | `fake_entra.py` | The two Entra v2.0 endpoints the holder uses: `authorize` (redirects straight back with a code; honours `prompt=none` when `FAKE_ENTRA_NO_SESSION=1`) and `token` (authorization code with the PKCE check, refresh token with rotation). Signed-in user: `FAKE_ENTRA_USER`, default `jdoe@bnl.gov` |
 | `smoke_server.sh` | The server extension alone: a bare `jupyter server` + the two fakes, driven with curl. About 20 checks |
 | `jupyterhub_config.py`, `e2e_server_config/` | A local JupyterHub (dummy password sign-in, single-user servers as local processes, the router as a Hub-managed service on port 8700) and the extension settings its single-user servers read |
-| `run_e2e.sh`, `e2e_test.py` | Start the Hub and the fakes, then drive the whole chain like a browser: Hub OAuth, the starting page, the silent Entra sign-in, page, asset, API, SSE, WebSocket, CSRF refusals, logout. About 30 checks |
+| `run_e2e.sh`, `e2e_test.py` | Start the Hub and the fakes, then drive the whole chain like a browser: Hub OAuth, the starting page, the silent Entra sign-in, page, asset, API, SSE, WebSocket, CSRF refusals, logout, a server restart needing a new sign-in. About 35 checks |
 
 ## Running
 
