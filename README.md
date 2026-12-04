@@ -70,6 +70,7 @@ flowchart TB
   obs["Observability APIs"]
 
   user -->|HTTPS| lb -->|TLS| router
+  user -.->|"authorize<br/>(Hub app, then Assistant app)"| entra
   router -.->|"sign in,<br/>start the server"| hub
   router -->|"HTTP, SSE, WebSocket<br/>+ user's Hub token"| chp --> jsrv --- ext
   ext -.->|"begin / finish / status"| holder
@@ -118,7 +119,7 @@ sequenceDiagram
   end
 
   Note over U,T: 3. Assistant sign-in, prompt=none (silent while the Entra session lasts)
-  R->>S: GET /assistant/status
+  R->>S: GET /assistant/status (starts the token holder if needed)
   S-->>R: signed_in: false
   R->>S: POST /assistant/auth/start
   S->>T: begin (expected user = Hub user)
@@ -141,10 +142,12 @@ sequenceDiagram
   R-->>U: redirect to the page the user asked for
 
   Note over U,O: 4. OpenCode
-  U->>R: GET / (and /api/..., /_assets/..., WebSockets)
-  R->>S: /user/<name>/<server>/opencode/... + user's Hub token
-  S->>O: 127.H1.H2.1:<port> + Basic auth (first request starts the launcher)
-  O-->>U: the web UI
+  U->>R: GET /
+  R->>S: GET /assistant/status (once per server, then cached 10 min)
+  S-->>R: signed_in: true
+  R->>S: /user/<name>/<server>/opencode/ + user's Hub token
+  S->>O: 127.H1.H2.1:<port> + Basic auth (the first request starts the launcher)
+  O-->>U: the web UI, then /api/..., /_assets/... and WebSockets the same way
 ```
 
 ## Sessions, sign-ins and job restarts
