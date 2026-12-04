@@ -154,7 +154,9 @@ class Logout(Base):
                 )
             except HubError as e:
                 app_log.warning("assistant logout on the server failed: %s", e.message)
-        self.settings["signin_cache"].pop(self.user_name, None)
+        cache = self.settings["signin_cache"]
+        for key in [k for k in cache if k[0] == self.user_name]:
+            cache.pop(key, None)
         self.hub_auth.clear_cookie(self)
         self.clear_cookie(SIGNIN_COOKIE)
         hub_logout = self.conf.hub_url.rstrip("/") + "/hub/logout"
@@ -259,9 +261,9 @@ class EntraCallback(Base):
                 f"<code>{xhtml_escape(str(detail))}</code></p><p><a href='/'>Try again</a></p>",
                 400,
             )
-        self.settings["signin_cache"][self.user_name] = (
-            time.monotonic() + self.conf.signin_cache_seconds
-        )
+        # The next page load asks the server once more and then caches under
+        # the (user, server start) key; a positive entry is not made here
+        # because the callback does not know which server it was for.
         app_log.info(
             "entra sign-in complete for %s as %s",
             self.user_name,
@@ -371,8 +373,12 @@ class Main(Base, websocket.WebSocketHandler):
             )
             return False
         if self.conf.signin:
+            # The sign-in lives in the server's own process: a new server (a
+            # new job) starts signed out, so the cache is keyed by the
+            # server's start time as well as the user.
             cache = self.settings["signin_cache"]
-            if cache.get(name, 0) < time.monotonic():
+            cache_key = (name, self.hub.server_started(model))
+            if cache.get(cache_key, 0) < time.monotonic():
                 try:
                     status = await self.hub.server_api(name, token, "/assistant/status")
                 except HubError as e:
@@ -388,7 +394,7 @@ class Main(Base, websocket.WebSocketHandler):
                     next_url = self.request.uri if path else "/"
                     await self.start_signin(next_url)
                     return False
-                cache[name] = time.monotonic() + self.conf.signin_cache_seconds
+                cache[cache_key] = time.monotonic() + self.conf.signin_cache_seconds
         return True
 
     # -- WebSocket ----------------------------------------------------------
@@ -438,7 +444,9 @@ STARTING_SCRIPT = """
     fetch('/_assistant/status', {credentials: 'same-origin'})
       .then(function (r) { return r.json(); })
       .then(function (s) {
-      if (s.server === 'running') { location.reload(); return; }
+      // running: show OpenCode; stopped (a server that was stopping when the
+      // page was made): reload, which starts a new one.
+      if (s.server === 'running' || s.server === 'stopped') { location.reload(); return; }
       var msg = document.getElementById('msg');
       if (msg) {
         var secs = Math.round((Date.now() - started) / 1000);

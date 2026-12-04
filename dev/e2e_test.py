@@ -175,6 +175,43 @@ def main() -> int:
         r.status_code,
     )
 
+    # 7b. The server's job ends (here: stopped through the Hub API) and the
+    # router starts a new one. The new server knows nothing of the sign-in,
+    # so the router must ask again instead of trusting its cache.
+    hub_xsrf = [c.value for c in s.cookies if c.name == "_xsrf" and c.path == "/hub/"][-1]
+    r = s.delete(
+        HUB + f"/hub/api/users/{USER}/servers/oc",
+        headers={"X-XSRFToken": hub_xsrf, "Referer": HUB + "/hub/", "Sec-Fetch-Mode": "cors"},
+        timeout=30,
+    )
+    check("server stopped through the hub", r.status_code in (202, 204), r.status_code)
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        st = s.get(ROUTER + "/_assistant/status", headers={"Sec-Fetch-Mode": "cors"}).json()
+        if st.get("server") == "stopped":
+            break
+        time.sleep(1)
+    r = s.get(ROUTER + "/", allow_redirects=False)
+    check(
+        "after a stop, the router starts the server again",
+        r.status_code == 200 and "Starting" in r.text,
+        r.status_code,
+    )
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        st = s.get(ROUTER + "/_assistant/status", headers={"Sec-Fetch-Mode": "cors"}).json()
+        if st.get("server") == "running":
+            break
+        time.sleep(1)
+    r = s.get(ROUTER + "/", allow_redirects=False)
+    check(
+        "a new server needs a new sign-in (cache is per server)",
+        r.status_code == 302 and "/oauth2/v2.0/authorize" in r.headers.get("Location", ""),
+        f"{r.status_code} {r.headers.get('Location', '')[:80]}",
+    )
+    r = s.get(r.headers["Location"], allow_redirects=True)
+    check("... which completes silently", "fake opencode web ui" in r.text, r.text[:120])
+
     # 8. Logout clears the router cookies; the next visit goes back to the Hub.
     r = s.get(ROUTER + "/_assistant/logout")
     check("logout page", "Signed out" in r.text, r.status_code)

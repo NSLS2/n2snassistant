@@ -120,6 +120,25 @@ def test_configure_requires_authority_and_client(tmp_path):
     assert h.handle({**base, "authority": "https://l/t", "client_id": "c"}) == {"ok": True}
 
 
+def test_configure_reports_an_unusable_creds_dir(tmp_path):
+    h = Holder(entra_factory=FakeEntra)
+    blocker = tmp_path / "file"
+    blocker.write_text("not a directory")
+    reply = h.handle(
+        {
+            "op": "configure",
+            "authority": "https://l/t",
+            "client_id": "c",
+            "scopes": {"a": "api://a/x"},
+            "redirect_uri": "https://r/cb",
+            "creds_dir": str(blocker / "creds"),
+        }
+    )
+    assert reply["ok"] is False and reply["error"] == "creds_dir_unavailable"
+    assert str(blocker / "creds") in reply["detail"]
+    assert h.configured is False
+
+
 def test_configure_is_refused_a_second_time(holder, tmp_path):
     """A caller that can reach the socket must not be able to point the
     stored refresh token at another authority."""

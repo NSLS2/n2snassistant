@@ -62,6 +62,12 @@ class HubClient:
     async def user_model(self, name: str, token: str) -> dict:
         return await self._request(f"{self.api_url}/users/{quote(name)}", token)
 
+    def server_started(self, user_model: dict) -> str:
+        """The server's start time as the Hub reports it: it changes with every
+        new job, and so does everything the server knew (the sign-in)."""
+        server = (user_model.get("servers") or {}).get(self.server_name) or {}
+        return str(server.get("started") or "")
+
     def server_state(self, user_model: dict) -> str:
         """`running`, `pending:<what>`, or `stopped`."""
         server = (user_model.get("servers") or {}).get(self.server_name)

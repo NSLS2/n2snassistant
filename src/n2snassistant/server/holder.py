@@ -297,8 +297,19 @@ class Holder:
             return {"ok": False, "error": "bad_signin_api"}
         if not isinstance(req.get("redirect_uri"), str) or not req["redirect_uri"]:
             return {"ok": False, "error": "redirect_uri_required"}
+        try:
+            store = TokenStore(req["creds_dir"], list(scopes))
+        except OSError as e:
+            # The per-job directory the site provides is missing or not ours
+            # (the prolog did not run, or the path is wrong): say so plainly,
+            # the user otherwise only sees "not signed in".
+            return {
+                "ok": False,
+                "error": "creds_dir_unavailable",
+                "detail": f"{req['creds_dir']}: {e.strerror or e}",
+            }
         self.entra = self._entra_factory(authority, client_id)
-        self.store = TokenStore(req["creds_dir"], list(scopes))
+        self.store = store
         self.scopes = scopes
         self.signin_api = signin_api
         self.redirect_uri = req["redirect_uri"]
