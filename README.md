@@ -44,9 +44,10 @@ Solid lines carry the user's traffic, dotted lines are control (sign-in,
 starting the server, tokens).
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400, "htmlLabels": true}}}%%
 flowchart TB
   user(["User's browser"])
-  lb["Load balancer<br/>assistant.example.org:443, TLS"]
+  lb["Load balancer<br/>assistant.example.org:443"]
 
   subgraph HUB["Hub host"]
     router["<b>n2snassistant.router</b><br/>Hub-managed service<br/>Hub OAuth, user-limited scopes"]
@@ -54,12 +55,12 @@ flowchart TB
     chp["Hub proxy<br/>/user/&lt;name&gt;/&lt;server&gt;/..."]
   end
 
-  subgraph NODE["Compute node (one batch job, runs as the user)"]
+  subgraph NODE["Compute node: one batch job, as the user"]
     jsrv["User's Jupyter server"]
-    ext["<b>n2snassistant.server</b><br/>/opencode/ proxy: adds Basic auth<br/>/assistant/auth/*, /assistant/status"]
-    holder["token holder<br/>(child process, not dumpable)<br/>refresh token in memory only"]
-    creds[("/run/.../&lt;uid&gt;/&lt;job&gt;/creds/<br/>&lt;api&gt;/token, 1 h, rewritten in place")]
-    subgraph SBX["bwopencode2 --serve-headless (sandbox)"]
+    ext["<b>n2snassistant.server</b><br/>/opencode/ proxy, adds Basic auth<br/>/assistant/auth/*, /assistant/status"]
+    holder["token holder<br/>child process, not dumpable<br/>refresh token in memory only"]
+    creds[("/run/.../&lt;uid&gt;/&lt;job&gt;/creds/&lt;api&gt;/token<br/>1 h, rewritten in place")]
+    subgraph SBX["bwopencode2 --serve-headless"]
       oc["opencode2 serve<br/>127.H1.H2.1:&lt;port&gt;, password"]
       plugin["aifapim-entra plugin<br/>reads the token file"]
     end
@@ -70,10 +71,10 @@ flowchart TB
   obs["Observability APIs"]
 
   user -->|HTTPS| lb -->|TLS| router
-  user -.->|"authorize<br/>(Hub app, then Assistant app)"| entra
+  user -.->|"authorize: Hub app,<br/>then Assistant app"| entra
   router -.->|"sign in,<br/>start the server"| hub
   router -->|"HTTP, SSE, WebSocket<br/>+ user's Hub token"| chp --> jsrv --- ext
-  ext -.->|"begin / finish / status"| holder
+  ext -.->|"begin, finish, status"| holder
   holder -.->|"redeem the PKCE code,<br/>refresh every 15 min"| entra
   holder -.->|writes| creds
   ext -->|"loopback + Basic auth"| oc
