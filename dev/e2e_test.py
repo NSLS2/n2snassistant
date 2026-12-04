@@ -128,12 +128,10 @@ def main() -> int:
         r.get("cwd", "").endswith(f"/home/{USER}/assistant"),
         r.get("cwd"),
     )
-    # Server-sent events arrive progressively.
+    # Server-sent events arrive progressively, asked for as a browser does ("*/*").
     t0 = time.time()
     chunks = []
-    with s.get(
-        ROUTER + "/api/event", headers={**api, "Accept": "text/event-stream"}, stream=True
-    ) as r:
+    with s.get(ROUTER + "/api/event", headers=api, stream=True) as r:
         for line in r.iter_lines():
             if line:
                 chunks.append((time.time() - t0, line.decode()))

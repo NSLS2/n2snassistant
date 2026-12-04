@@ -33,6 +33,12 @@ from tornado import web
 from ..publish import publish_address
 from .holder_client import HolderError
 
+# OpenCode's server-sent event streams. jupyter-server-proxy streams a reply
+# only when the request's Accept is exactly "text/event-stream" and otherwise
+# waits for the whole body, which never ends; a browser asks for these with
+# "*/*", so the page never got a first byte ("Can't reach this server").
+EVENT_STREAM_PATHS = {"/api/event", "/global/event", "/event"}
+
 
 def _is_jupyter_cookie(name: str) -> bool:
     return name == "_xsrf" or name.startswith(("jupyterhub-", "jupyter-", "__Host-jupyterhub"))
@@ -228,6 +234,8 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
         await self.ensure_process()
         if not path.startswith("/"):
             path = "/" + path
+        if self.request.method == "GET" and path in EVENT_STREAM_PATHS:
+            self.request.headers["Accept"] = "text/event-stream"
         return await ProxyHandler.proxy(self, self.address, self.port, path)
 
     async def open(self, path):
