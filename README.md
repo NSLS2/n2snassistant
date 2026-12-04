@@ -40,6 +40,113 @@ browser -> load balancer (assistant.example.org:443)
              -> bwopencode2 --serve-headless  (127.H1.H2.1:<port>, in the sandbox)
 ```
 
+Solid lines carry the user's traffic, dotted lines are control (sign-in,
+starting the server, tokens).
+
+```mermaid
+flowchart TB
+  user(["User's browser"])
+  lb["Load balancer<br/>assistant.example.org:443, TLS"]
+
+  subgraph HUB["Hub host"]
+    router["<b>n2snassistant.router</b><br/>Hub-managed service<br/>Hub OAuth, user-limited scopes"]
+    hub["JupyterHub<br/>Entra sign-in, starts servers"]
+    chp["Hub proxy<br/>/user/&lt;name&gt;/&lt;server&gt;/..."]
+  end
+
+  subgraph NODE["Compute node (one batch job, runs as the user)"]
+    jsrv["User's Jupyter server"]
+    ext["<b>n2snassistant.server</b><br/>/opencode/ proxy: adds Basic auth<br/>/assistant/auth/*, /assistant/status"]
+    holder["token holder<br/>(child process, not dumpable)<br/>refresh token in memory only"]
+    creds[("/run/.../&lt;uid&gt;/&lt;job&gt;/creds/<br/>&lt;api&gt;/token, 1 h, rewritten in place")]
+    subgraph SBX["bwopencode2 --serve-headless (sandbox)"]
+      oc["opencode2 serve<br/>127.H1.H2.1:&lt;port&gt;, password"]
+      plugin["aifapim-entra plugin<br/>reads the token file"]
+    end
+  end
+
+  entra["Microsoft Entra ID"]
+  gw["AI gateway<br/>keyless product"]
+  obs["Observability APIs"]
+
+  user -->|HTTPS| lb -->|TLS| router
+  router -.->|"sign in,<br/>start the server"| hub
+  router -->|"HTTP, SSE, WebSocket<br/>+ user's Hub token"| chp --> jsrv --- ext
+  ext -.->|"begin / finish / status"| holder
+  holder -.->|"redeem the PKCE code,<br/>refresh every 15 min"| entra
+  holder -.->|writes| creds
+  ext -->|"loopback + Basic auth"| oc
+  creds -.->|"mounted read-only"| plugin
+  oc --- plugin
+  plugin -->|"Bearer token"| gw
+  oc -.->|"skills, with tokens"| obs
+  hub -.->|"batch job"| jsrv
+```
+
+### The sign-ins
+
+Three sign-ins, two of them normally silent. The Hub sign-in and the
+Assistant sign-in are deliberately separate: the Hub's token lets the router
+act on the user's servers, the Assistant sign-in gives the APIs' tokens, and
+neither gets the other's.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant U as Browser
+  participant R as Router (Hub host)
+  participant H as JupyterHub
+  participant E as Entra ID
+  participant S as Extension (user's server)
+  participant T as Token holder
+  participant O as OpenCode (sandbox)
+
+  Note over U,H: 1. Hub sign-in (already done if the user opened Jupyter before)
+  U->>R: GET /
+  R-->>U: redirect to the Hub's OAuth authorize
+  U->>H: authorize (Hub cookie, or Entra sign-in with the Hub's app)
+  H-->>U: redirect to /_assistant/oauth_callback?code
+  U->>R: callback
+  R->>H: code -> user-scoped token (access, read, start own servers)
+  R-->>U: router cookie
+
+  Note over R,S: 2. The user's server
+  R->>H: GET /users/<name> (user token)
+  alt server not running
+    R->>H: POST /users/<name>/servers/<server> {profile}
+    R-->>U: "Starting your assistant" page (polls /_assistant/status)
+  end
+
+  Note over U,T: 3. Assistant sign-in, prompt=none (silent while the Entra session lasts)
+  R->>S: GET /assistant/status
+  S-->>R: signed_in: false
+  R->>S: POST /assistant/auth/start
+  S->>T: begin (expected user = Hub user)
+  T-->>S: authorize URL (PKCE challenge, state), the verifier stays here
+  S-->>R: authorize URL
+  R-->>U: redirect to Entra (+ prompt=none, login_hint), state in a signed cookie
+  U->>E: authorize (NSLS-II Assistant sign-in, public client)
+  E-->>U: redirect to /_assistant/callback?code&state
+  U->>R: callback
+  R->>R: check state against the cookie, cookie user against Hub user
+  R->>S: POST /assistant/auth/finish {code, state}
+  S->>T: finish
+  T->>E: redeem code with the verifier
+  E-->>T: access, refresh, id tokens
+  T->>T: id token user must be the Hub user, keep the refresh token in memory
+  T->>E: refresh for the other API scopes
+  T->>T: write <creds>/<api>/token (in place, every 15 min)
+  T-->>S: ok, account
+  S-->>R: ok
+  R-->>U: redirect to the page the user asked for
+
+  Note over U,O: 4. OpenCode
+  U->>R: GET / (and /api/..., /_assets/..., WebSockets)
+  R->>S: /user/<name>/<server>/opencode/... + user's Hub token
+  S->>O: 127.H1.H2.1:<port> + Basic auth (first request starts the launcher)
+  O-->>U: the web UI
+```
+
 ## Sessions, sign-ins and job restarts
 
 - Each visit to the host name is one Hub OAuth sign-in (silent when the
