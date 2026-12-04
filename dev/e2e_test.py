@@ -175,6 +175,27 @@ def main() -> int:
         r.status_code,
     )
 
+    # 7a. A frame inside OpenCode's page (Sec-Fetch-Dest: iframe) is never
+    # redirected to Entra or the Hub, whatever the sign-in cache says: it is
+    # proxied like any other request.
+    r = s.get(
+        ROUTER + "/some/frame",
+        headers={"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe", "Accept": "text/html"},
+        allow_redirects=False,
+    )
+    check("iframe navigation is proxied, not redirected", r.status_code != 302, r.status_code)
+    r = requests.get(
+        ROUTER + "/some/frame",
+        headers={"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe", "Accept": "text/html"},
+        allow_redirects=False,
+        timeout=10,
+    )
+    check(
+        "iframe without a session gets 403, not a login redirect",
+        r.status_code == 403,
+        r.status_code,
+    )
+
     # 7b. The server's job ends (here: stopped through the Hub API) and the
     # router starts a new one. The new server knows nothing of the sign-in,
     # so the router must ask again instead of trusting its cache.

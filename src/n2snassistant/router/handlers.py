@@ -79,10 +79,17 @@ class Base(HubOAuthenticated, web.RequestHandler):
         raise web.HTTPError(403, "cross-site request refused")
 
     def is_navigation(self) -> bool:
-        mode = self.request.headers.get("Sec-Fetch-Mode")
+        """A top-level page load: the one place a redirect to the Hub login or
+        to Entra may happen. A frame (OpenCode's web UI opens iframes for its
+        panels) is also a navigation to the browser, but a redirect inside it
+        would be refused ("Unsafe attempt to load URL ... from frame") and the
+        user would see nothing; frames are proxied like any other request."""
+        headers = self.request.headers
+        mode = headers.get("Sec-Fetch-Mode")
+        dest = headers.get("Sec-Fetch-Dest")
         if mode:
-            return mode == "navigate"
-        return "text/html" in self.request.headers.get("Accept", "")
+            return mode == "navigate" and dest in (None, "document")
+        return "text/html" in headers.get("Accept", "")
 
     def write_json(self, data: dict, status: int = 200):
         self.set_status(status)
