@@ -41,7 +41,7 @@ from tornado import web
 from tornado.httpserver import HTTPServer
 from tornado.log import app_log
 
-from .handlers import EntraCallback, Health, Logout, Main, OAuthCallback, Status
+from .handlers import EntraCallback, Health, Logout, Main, OAuthCallback, ServiceWorker, Status
 from .hub import HubClient
 
 
@@ -176,6 +176,7 @@ def make_app(args: argparse.Namespace) -> web.Application:
             (r"/_assistant/callback", EntraCallback),
             (r"/_assistant/status", Status),
             (r"/_assistant/logout", Logout),
+            (r"/sw.js", ServiceWorker),
             (r"/(.*)", Main),
         ],
         hub_auth=hub_auth,

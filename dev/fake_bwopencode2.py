@@ -65,6 +65,14 @@ class Asset(web.RequestHandler):
         self.write("window.fakeOpencode = true;\n")
 
 
+class ServiceWorker(web.RequestHandler):
+    """OpenCode's own worker, which caches the app; the router must not pass it on."""
+
+    def get(self):
+        self.set_header("Content-Type", "application/javascript")
+        self.write("// fake opencode service worker\n")
+
+
 class Api(web.RequestHandler):
     def prepare(self):
         if not authorized(self):
@@ -134,6 +142,7 @@ def main() -> int:
             (r"/", Open),
             (r"/global/health", Health),
             (r"/_assets/app.js", Asset),
+            (r"/sw.js", ServiceWorker),
             (r"/api/info", Info),
             (r"/api/env", Env),
             (r"/api/echo", Echo),

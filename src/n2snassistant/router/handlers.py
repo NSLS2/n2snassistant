@@ -6,6 +6,7 @@
                                 to the user's server, which redeems the code
     /_assistant/status          JSON: server state and sign-in state
     /_assistant/logout          clears the router's cookies
+    /sw.js                      a service worker that removes itself (no auth)
     /<anything else>            the OpenCode web UI on the user's server
 
 Every request except /_assistant/health is authenticated with Hub OAuth. A
@@ -142,6 +143,32 @@ class Health(web.RequestHandler):
     def get(self):
         self.set_header("Content-Type", "application/json")
         self.finish('{"status": "ok"}')
+
+
+# OpenCode's web UI registers a service worker that caches the app and answers
+# page loads itself, so after a Hub restart or a new server a reload never
+# reached the router and the user was never sent to sign in again. The router
+# answers /sw.js itself, signed in or not, with a worker that removes itself:
+# it clears its caches, unregisters and reloads the open tabs, which then load
+# from the router.
+SERVICE_WORKER = """\
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => {
+  event.waitUntil((async () => {
+    for (const key of await caches.keys()) await caches.delete(key);
+    await self.registration.unregister();
+    const tabs = await self.clients.matchAll({ type: "window" });
+    for (const tab of tabs) tab.navigate(tab.url);
+  })());
+});
+"""
+
+
+class ServiceWorker(web.RequestHandler):
+    def get(self):
+        self.set_header("Content-Type", "application/javascript; charset=utf-8")
+        self.set_header("Cache-Control", "no-store")
+        self.finish(SERVICE_WORKER)
 
 
 class OAuthCallback(HubOAuthCallbackHandler):

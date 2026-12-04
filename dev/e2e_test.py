@@ -141,6 +141,18 @@ def main() -> int:
         len(chunks) == 3 and chunks[2][0] - chunks[0][0] > 0.25,
         chunks,
     )
+    # The service worker is the router's own, with no sign-in, so a stale one
+    # replaces itself after a restart instead of serving a cached app.
+    for who, client in (("signed in", s), ("signed out", requests)):
+        r = client.get(ROUTER + "/sw.js", timeout=10)
+        check(
+            f"sw.js is the router's removing worker ({who})",
+            r.status_code == 200
+            and "unregister" in r.text
+            and "fake opencode" not in r.text
+            and r.headers.get("Cache-Control") == "no-store",
+            (r.status_code, r.headers.get("Cache-Control"), r.text[:60]),
+        )
     # Unauthenticated API request: 403, never forwarded.
     r = requests.get(ROUTER + "/api/info", headers=api, timeout=10)
     check("no cookie -> 403", r.status_code == 403, r.status_code)
