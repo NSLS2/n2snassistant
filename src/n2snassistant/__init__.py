@@ -13,7 +13,7 @@ Two halves, one package:
   events and WebSockets to it through the Hub proxy with the user's own token.
 """
 
-__version__ = "0.0.4"
+__version__ = "0.0.5"
 
 
 def _jupyter_server_extension_points():
