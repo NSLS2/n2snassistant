@@ -3,7 +3,8 @@
 
 It behaves like the OpenCode 2 web server as far as the proxy and the router
 care: listens on the user's publish address (127.H1.H2.1, like the sandbox),
-`/` and `/global/health` answer without credentials, `/api/*` needs Basic auth
+`/` answers without credentials (as does `/global/health`, which on the real
+server is just the web UI's page, not a health API), `/api/*` needs Basic auth
 `opencode:$BWOPENCODE2_SERVE_PASSWORD`, `/api/event` is a server-sent event
 stream, `/ws` is a WebSocket echo, and `/_assets/app.js` is a page asset
 fetched from an absolute path (the reason the router exists). `/api/env`
@@ -51,8 +52,11 @@ class Open(web.RequestHandler):
 
 
 class Health(web.RequestHandler):
+    # Like the real server: not an API, the SPA page. Checked on OpenCode 2.x
+    # on saturn3 (2026-12-04).
     def get(self):
-        self.write({"healthy": True, "version": "fake"})
+        self.set_header("Content-Type", "text/html; charset=utf-8")
+        self.write("<!doctype html><title>OpenCode</title><p>fake opencode web ui</p>")
 
 
 class Asset(web.RequestHandler):

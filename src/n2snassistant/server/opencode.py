@@ -175,21 +175,23 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
 
         # Not "anything answers": the port could have been taken by another
         # process between the free-port check and the launcher's bind, and
-        # the proxy would then send the password to it. OpenCode's health
-        # endpoint answers 200 with a JSON object that says it is healthy.
-        url = f"http://{self.address}:{self.port}/global/health"
+        # the proxy would then send the password to it. /api/info answers 200
+        # only with this session's password (401 without it), so a 200 here
+        # is OpenCode and nothing else. The same check bwopencode2 --serve
+        # makes. (/global/health is not an API: it serves the web UI's page.)
+        url = f"http://{self.address}:{self.port}/api/info"
+        headers = self.get_request_headers_override()
         async with aiohttp.ClientSession() as session:
             try:
-                async with session.get(url, allow_redirects=False) as resp:
+                async with session.get(url, headers=headers, allow_redirects=False) as resp:
                     if resp.status != 200:
+                        self.log.debug("opencode on %s answered %s", url, resp.status)
                         return False
                     try:
                         body = await resp.json(content_type=None)
                     except ValueError:
                         return False
-                    ok = isinstance(body, dict) and body.get("healthy") is True
-                    self.log.debug("opencode health on %s: %s", url, body)
-                    return ok
+                    return isinstance(body, dict)
             except aiohttp.ClientConnectionError:
                 return False
 
