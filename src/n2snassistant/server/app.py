@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 
 from jupyter_server.extension.application import ExtensionApp
 from traitlets import Bool, Dict, Int, List, Unicode, default
@@ -97,7 +98,9 @@ class AssistantServerExtension(ExtensionApp):
     launcher = List(
         Unicode(),
         default_value=["bwopencode2"],
-        help="The sandbox launcher command; --serve-headless and the port are appended.",
+        help="The sandbox launcher command; --serve-headless and the port are appended. "
+        "Give the full path: a batch job's PATH is not a login shell's and usually "
+        "lacks the directory the launcher is installed in.",
     ).tag(config=True)
     opencode_cwd = Unicode(
         "~/assistant",
@@ -142,6 +145,24 @@ class AssistantServerExtension(ExtensionApp):
         launcher_env = os.environ.get("N2SNASSISTANT_LAUNCHER")
         if launcher_env:
             self.launcher = shlex.split(launcher_env)
+        # Found now rather than at the first request, where execvp's
+        # FileNotFoundError would only reach the log as a traceback.
+        if self.launcher and shutil.which(self.launcher[0]) is None:
+            self.log.error(
+                "n2snassistant: launcher %r not found (PATH=%s); set "
+                "AssistantServerExtension.launcher to its full path",
+                self.launcher[0],
+                os.environ.get("PATH", ""),
+            )
+        # The token holder inherits the proxy variables of this process: they
+        # must name a proxy the node can reach, or every Entra request waits
+        # for the timeout. Unset them for the server when there is none.
+        for var in ("https_proxy", "HTTPS_PROXY"):
+            if os.environ.get(var):
+                self.log.info(
+                    "n2snassistant: Entra requests go through %s=%s", var, os.environ[var]
+                )
+                break
         self.holder = None
         if self.client_id:
             self.holder = TokenHolderClient(

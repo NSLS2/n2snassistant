@@ -181,6 +181,18 @@ with the API scopes pre-authorised, a per-job private directory for the token
 files (a Slurm prolog, for example), and a launcher that understands
 `--serve-headless`.
 
+Learned from the first deployment, for the single-user server's environment:
+
+- Give `launcher` the full path. A batch job's PATH is not a login shell's;
+  the extension logs an error at startup when the launcher is not found.
+- The token holder uses the server's `https_proxy`/`http_proxy` to reach
+  Entra. A proxy the compute node cannot reach makes every sign-in time out
+  (`request_failed: ... (via https_proxy=...)` in the status); unset the
+  variables for the server when the node has direct access.
+- Readiness of the OpenCode web server is checked with `GET /api/info` and
+  the session's password. `/global/health` is not an API: OpenCode serves
+  the web UI's page for it.
+
 ## Development
 
 ```bash

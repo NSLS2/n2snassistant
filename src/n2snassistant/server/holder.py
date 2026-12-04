@@ -139,7 +139,10 @@ class EntraClient:
                 err.get("error_description", str(e)),
             ) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
-            raise EntraError("request_failed", str(e)) from None
+            # A proxy the node cannot reach looks like a plain timeout; name it.
+            proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+            detail = f"{e} (via https_proxy={proxy})" if proxy else str(e)
+            raise EntraError("request_failed", detail) from None
 
     def redeem_code(self, code: str, verifier: str, redirect_uri: str, scope: str) -> dict:
         return self._post(
