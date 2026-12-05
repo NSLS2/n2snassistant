@@ -198,8 +198,8 @@ Artwork courtesy of Brookhaven National Laboratory.
 ## Pages and the landing page
 
 `/` is a landing page, not the OpenCode web UI. Signed out, it says what the
-assistant is and offers Sign in; signed in, it shows the server state, the
-Assistant sign-in and each connection, with buttons for **Open the assistant**,
+assistant is and offers Sign in; signed in, it shows the server state and the
+Assistant sign-in, with buttons for **Open the assistant**,
 Connections, JupyterHub (`/_assistant/hub`, a redirect to `<hub url>/hub/home`)
 and Sign out. It never starts a server. **Open the assistant** is
 `/_assistant/open`: the server started and signed in as for any page load, then

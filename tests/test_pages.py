@@ -25,12 +25,12 @@ def test_the_public_landing_page_names_the_connections_and_offers_sign_in():
     assert "connections" not in landing_public({}).lower()
 
 
-def test_a_stopped_server_shows_no_connection_rows():
+def test_a_stopped_server_says_so_and_offers_connections():
     html = landing_user("jdoe", "stopped", {}, PROVIDERS)
-    assert "Stopped" in html and "GitHub" not in html and "Connections" in html
+    assert "Stopped" in html and "Connections" in html and "Assistant sign-in" not in html
 
 
-def test_a_running_server_shows_sign_in_and_each_connection():
+def test_a_running_server_shows_the_sign_in_but_not_the_connections():
     status = {
         "signin_required": True,
         "signed_in": True,
@@ -39,7 +39,7 @@ def test_a_running_server_shows_sign_in_and_each_connection():
     }
     html = landing_user("jdoe", "running", status, PROVIDERS)
     assert "Signed in as jdoe@bnl.gov" in html
-    assert "Connected as &lt;jdoe&gt;" in html and "Not connected" in html
+    assert "GitHub" not in html and "Connected as" not in html
 
 
 def test_a_connection_panel_has_one_button_per_action():

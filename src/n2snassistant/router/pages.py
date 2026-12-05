@@ -107,17 +107,6 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
                     else "Not signed in yet; it asks when you open the assistant",
                 )
             )
-        states = status.get("connections") or {}
-        for key, provider in providers.items():
-            one = states.get(key) or {}
-            rows.append(
-                (
-                    xhtml_escape(provider.title),
-                    f"Connected as {xhtml_escape(str(one.get('login')))}"
-                    if one.get("connected")
-                    else "Not connected",
-                )
-            )
     table = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
     buttons = button("Open the assistant", "/_assistant/open", "reversed")
     if providers:
