@@ -1,0 +1,292 @@
+"""The opt-in connections (GitHub, Slack) for the assistant: an opt-in page, the
+browser's way to the provider and back, and the three endpoints the token
+holder in the user's job calls. The holder keeps the PKCE verifier and the
+tokens; this service only adds the provider's client secret where there is
+one (see `connections.py`).
+
+    GET  /_assistant/connections          the page: connected as ..., connect, renew, disconnect
+    POST /_assistant/<provider>/connect   to the provider's authorize page
+    GET  /_assistant/<provider>/callback  the provider sends the browser back with the code,
+                                          which goes to the user's server (the holder)
+    POST /_assistant/<provider>/renew     renew the token now
+    POST /_assistant/<provider>/disconnect
+
+    POST /_assistant/<provider>/exchange  code + verifier -> tokens and login
+    POST /_assistant/<provider>/refresh   refresh token   -> new tokens
+    POST /_assistant/<provider>/revoke    access token    -> {"ok": true}
+        These three are called by the holder with `Authorization: token <the
+        Hub API token of the user's server>`, which the Hub vouches for.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+from tornado import web
+from tornado.escape import xhtml_escape
+from tornado.log import app_log
+
+from .connections import ProviderError
+from .handlers import Base
+from .hub import HubError
+
+# Calls per user per minute to the endpoints that may use a client secret.
+BROKER_LIMIT = 30
+PAGE_URL = "/_assistant/connections"
+
+
+def cookie_name(provider: str) -> str:
+    return f"assistant-{provider}"
+
+
+class ConnectionBase(Base):
+    def prepare(self):
+        providers = self.settings["connections"]
+        if not providers or (self.path_args and self.path_args[0] not in providers):
+            raise web.HTTPError(404, "not configured")
+
+    @property
+    def provider(self):
+        return self.settings["connections"][self.path_args[0]]
+
+
+class ConnectionsPage(ConnectionBase):
+    @web.authenticated
+    async def get(self):
+        if not await self.ensure_ready(PAGE_URL):
+            return
+        try:
+            status = await self.hub.server_api(self.user_name, self.user_token, "/assistant/status")
+        except HubError as e:
+            return self.page(
+                "Connections", f"<p>Your server did not answer: {xhtml_escape(e.message)}</p>", 502
+            )
+        states = status.get("connections") or {}
+        sections = [
+            self.section(p, states.get(name) or {})
+            for name, p in self.settings["connections"].items()
+        ]
+        self.page("Connections", "".join(sections) + "<p><a href='/'>Back to the assistant</a></p>")
+
+    @staticmethod
+    def section(provider, state: dict) -> str:
+        name, title = provider.name, xhtml_escape(provider.title)
+        if state.get("connected"):
+            valid = ""
+            if state.get("expires_at"):
+                minutes = max(0, int((state["expires_at"] - time.time()) / 60))
+                valid = (
+                    f" The token is valid for about {minutes // 60} h {minutes % 60} min "
+                    "and is renewed automatically."
+                )
+            body = (
+                f"<p>Connected as <code>{xhtml_escape(str(state.get('login')))}</code>.{valid}</p>"
+                f"<form method='post' action='/_assistant/{name}/renew' style='display:inline'>"
+                "<button>Renew now</button></form> "
+                f"<form method='post' action='/_assistant/{name}/disconnect' "
+                "style='display:inline'>"
+                "<button>Disconnect</button></form>"
+            )
+        else:
+            body = (
+                f"<p>Not connected. {xhtml_escape(provider.description)}</p>"
+                f"<form method='post' action='/_assistant/{name}/connect'>"
+                f"<button>Connect {title}</button></form>"
+            )
+        if state.get("error"):
+            body += (
+                f"<p>Last error: <code>{xhtml_escape(str(state['error'].get('error')))}</code></p>"
+            )
+        return f"<h2>{title}</h2>{body}"
+
+
+class OldGitHubPage(Base):
+    """The page of 0.0.8 and 0.0.9."""
+
+    @web.authenticated
+    def get(self):
+        self.redirect(PAGE_URL)
+
+
+class Connect(ConnectionBase):
+    @web.authenticated
+    async def post(self, name):
+        try:
+            reply = await self.hub.server_api(
+                self.user_name,
+                self.user_token,
+                f"/assistant/connections/{name}/start",
+                method="POST",
+                body={},
+            )
+        except HubError as e:
+            return self.page(
+                "Connections", f"<p>Could not start: {xhtml_escape(e.message)}</p>", 502
+            )
+        self.set_secure_cookie(
+            cookie_name(name),
+            json.dumps({"state": reply["state"], "user": self.user_name}),
+            expires_days=None,
+            httponly=True,
+            secure=self.request.protocol == "https",
+            samesite="Lax",
+        )
+        self.redirect(reply["authorize_url"])
+
+
+class Callback(ConnectionBase):
+    @web.authenticated
+    async def get(self, name):
+        raw = self.get_secure_cookie(cookie_name(name), max_age_days=1 / 24)
+        self.clear_cookie(cookie_name(name))
+        again = f"<p><a href='{PAGE_URL}'>Try again</a></p>"
+        if not raw:
+            return self.page("Connections", "<p>The connection took too long.</p>" + again, 400)
+        pending = json.loads(raw)
+        if pending.get("user") != self.user_name:
+            return self.page(
+                "Connections", "<p>This was started by another JupyterHub user.</p>", 403
+            )
+        state = self.get_argument("state", "")
+        if not state or state != pending.get("state"):
+            return self.page("Connections", "<p>The state does not match.</p>" + again, 403)
+        error = self.get_argument("error", "")
+        if error:
+            return self.page(
+                "Not connected", f"<p><code>{xhtml_escape(error)}</code></p>" + again, 400
+            )
+        try:
+            result = await self.hub.server_api(
+                self.user_name,
+                self.user_token,
+                f"/assistant/connections/{name}/finish",
+                method="POST",
+                body={"code": self.get_argument("code", ""), "state": state},
+            )
+        except HubError as e:
+            detail = e.message
+            try:
+                detail = json.loads(detail).get("error", detail)
+            except (ValueError, AttributeError):
+                pass
+            app_log.warning("%s connect failed for %s: %s", name, self.user_name, detail)
+            return self.page(
+                "Not connected", f"<p><code>{xhtml_escape(str(detail))}</code></p>" + again, 400
+            )
+        app_log.info("%s connected for %s as %s", name, self.user_name, result.get("login"))
+        self.redirect(PAGE_URL)
+
+
+class Renew(ConnectionBase):
+    @web.authenticated
+    async def post(self, name):
+        try:
+            await self.hub.server_api(
+                self.user_name,
+                self.user_token,
+                f"/assistant/connections/{name}/refresh",
+                method="POST",
+            )
+        except HubError as e:
+            detail = e.message
+            try:
+                detail = json.loads(detail).get("error", detail)
+            except (ValueError, AttributeError):
+                pass
+            app_log.warning("%s renew failed for %s: %s", name, self.user_name, detail)
+            return self.page(
+                "Not renewed",
+                f"<p><code>{xhtml_escape(str(detail))}</code></p>"
+                f"<p><a href='{PAGE_URL}'>Back</a></p>",
+                400,
+            )
+        self.redirect(PAGE_URL)
+
+
+class Disconnect(ConnectionBase):
+    @web.authenticated
+    async def post(self, name):
+        try:
+            await self.hub.server_api(
+                self.user_name,
+                self.user_token,
+                f"/assistant/connections/{name}/logout",
+                method="POST",
+            )
+        except HubError as e:
+            app_log.warning("%s disconnect failed for %s: %s", name, self.user_name, e.message)
+        self.redirect(PAGE_URL)
+
+
+class BrokerBase(web.RequestHandler):
+    """The holder's calls: authenticated by the Hub token of the user's server,
+    never by a browser cookie."""
+
+    async def prepare(self):
+        providers = self.settings["connections"]
+        if not providers or self.path_args[0] not in providers:
+            raise web.HTTPError(404, "not configured")
+        self.provider = providers[self.path_args[0]]
+        scheme, _, token = self.request.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "token" or not token:
+            raise web.HTTPError(401, "a Hub token is required")
+        try:
+            self.user_name = await self.settings["hub"].token_user(token)
+        except HubError:
+            raise web.HTTPError(401, "not a valid Hub token") from None
+        now = time.monotonic()
+        calls = self.settings["broker_calls"]
+        recent = [t for t in calls.get(self.user_name, []) if now - t < 60]
+        if len(recent) >= BROKER_LIMIT:
+            raise web.HTTPError(429, "too many requests")
+        calls[self.user_name] = [*recent, now]
+        try:
+            self.body = json.loads(self.request.body or b"{}")
+        except ValueError:
+            raise web.HTTPError(400, "body must be JSON") from None
+        if not isinstance(self.body, dict):
+            raise web.HTTPError(400, "body must be a JSON object")
+
+    def field(self, name: str) -> str:
+        value = self.body.get(name)
+        if not isinstance(value, str) or not value:
+            raise web.HTTPError(400, f"{name} is required")
+        return value
+
+    def reply(self, data: dict, status: int = 200):
+        self.set_status(status)
+        self.set_header("Content-Type", "application/json")
+        self.set_header("Cache-Control", "no-store")
+        self.finish(json.dumps(data))
+
+    def write_error(self, status_code, **kwargs):
+        exc = kwargs["exc_info"][1] if "exc_info" in kwargs else None
+        detail = getattr(exc, "log_message", None) or self._reason
+        self.reply({"ok": False, "error": f"http_{status_code}", "detail": detail}, status_code)
+
+    async def call(self, what: str, coro):
+        try:
+            out = await coro
+        except ProviderError as e:
+            app_log.warning(
+                "%s %s for %s refused: %s", self.provider.name, what, self.user_name, e.error
+            )
+            return self.reply({"ok": False, "error": e.error, "detail": e.description}, 400)
+        self.reply({"ok": True, **(out or {})})
+
+
+class Exchange(BrokerBase):
+    async def post(self, name):
+        verifier = self.field("code_verifier")
+        await self.call("exchange", self.provider.exchange(self.field("code"), verifier))
+
+
+class Refresh(BrokerBase):
+    async def post(self, name):
+        await self.call("refresh", self.provider.refresh(self.field("refresh_token")))
+
+
+class Revoke(BrokerBase):
+    async def post(self, name):
+        await self.call("revoke", self.provider.revoke(self.field("access_token")))

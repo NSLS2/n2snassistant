@@ -41,19 +41,22 @@ from tornado import web
 from tornado.httpserver import HTTPServer
 from tornado.log import app_log
 
-from .github import GitHubApp
-from .github_handlers import (
-    GitHubCallback,
-    GitHubConnect,
-    GitHubDisconnect,
-    GitHubExchange,
-    GitHubPage,
-    GitHubRefresh,
-    GitHubRevoke,
+from .connection_handlers import (
+    Callback,
+    Connect,
+    ConnectionsPage,
+    Disconnect,
+    Exchange,
+    OldGitHubPage,
+    Refresh,
+    Renew,
+    Revoke,
 )
+from .github import GitHubApp
 from .handlers import EntraCallback, Health, Logout, Main, OAuthCallback, ServiceWorker, Status
 from .hub import HubClient
 from .icons import ICON_ROUTES
+from .slack import SlackApp
 
 
 @dataclass
@@ -128,6 +131,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--github-url", default=_env("GITHUB_URL", "https://github.com"))
     p.add_argument("--github-api-url", default=_env("GITHUB_API_URL", "https://api.github.com"))
+    p.add_argument(
+        "--slack-client-id",
+        default=_env("SLACK_CLIENT_ID"),
+        help="client ID of the Slack app for the opt-in Slack connection (a read-only user "
+        "token); its client secret, if Slack needs one, is read from "
+        "N2SNASSISTANT_SLACK_CLIENT_SECRET (never a flag)",
+    )
+    p.add_argument(
+        "--slack-team-id",
+        default=_env("SLACK_TEAM_ID"),
+        help="the only Slack workspace whose tokens are accepted (a team ID, T...)",
+    )
+    p.add_argument("--slack-url", default=_env("SLACK_URL", "https://slack.com"))
+    p.add_argument("--slack-api-url", default=_env("SLACK_API_URL", "https://slack.com/api"))
     p.add_argument("--ssl-cert", default=_env("SSL_CERT"))
     p.add_argument("--ssl-key", default=_env("SSL_KEY"))
     p.add_argument(
@@ -182,18 +199,33 @@ def make_app(args: argparse.Namespace) -> web.Application:
         app_log.error("JUPYTERHUB_API_TOKEN is not set: start this service from JupyterHub")
         sys.exit(2)
 
-    github = None
+    connections = {}
+    callback = options.public_url + "/_assistant/{}/callback"
     if args.github_client_id:
         secret = os.environ.get("N2SNASSISTANT_GITHUB_CLIENT_SECRET")
         if not secret:
             app_log.error("--github-client-id needs N2SNASSISTANT_GITHUB_CLIENT_SECRET")
             sys.exit(2)
-        github = GitHubApp(
+        connections["github"] = GitHubApp(
             args.github_client_id,
             secret,
-            options.public_url + "/_assistant/github/callback",
+            callback.format("github"),
             args.github_url,
             args.github_api_url,
+            validate_cert=options.validate_cert,
+        )
+    if args.slack_client_id:
+        if not args.slack_team_id:
+            app_log.error("--slack-client-id needs --slack-team-id")
+            sys.exit(2)
+        connections["slack"] = SlackApp(
+            args.slack_client_id,
+            # Optional: only if Slack wants it for a refresh (see slack.py).
+            os.environ.get("N2SNASSISTANT_SLACK_CLIENT_SECRET", ""),
+            args.slack_team_id,
+            callback.format("slack"),
+            args.slack_url,
+            args.slack_api_url,
             validate_cert=options.validate_cert,
         )
 
@@ -210,21 +242,23 @@ def make_app(args: argparse.Namespace) -> web.Application:
             (r"/_assistant/callback", EntraCallback),
             (r"/_assistant/status", Status),
             (r"/_assistant/logout", Logout),
-            (r"/_assistant/github", GitHubPage),
-            (r"/_assistant/github/connect", GitHubConnect),
-            (r"/_assistant/github/callback", GitHubCallback),
-            (r"/_assistant/github/disconnect", GitHubDisconnect),
-            (r"/_assistant/github/exchange", GitHubExchange),
-            (r"/_assistant/github/refresh", GitHubRefresh),
-            (r"/_assistant/github/revoke", GitHubRevoke),
+            (r"/_assistant/connections", ConnectionsPage),
+            (r"/_assistant/github", OldGitHubPage),
+            (r"/_assistant/([a-z]+)/connect", Connect),
+            (r"/_assistant/([a-z]+)/callback", Callback),
+            (r"/_assistant/([a-z]+)/renew", Renew),
+            (r"/_assistant/([a-z]+)/disconnect", Disconnect),
+            (r"/_assistant/([a-z]+)/exchange", Exchange),
+            (r"/_assistant/([a-z]+)/refresh", Refresh),
+            (r"/_assistant/([a-z]+)/revoke", Revoke),
             (r"/sw.js", ServiceWorker),
             *ICON_ROUTES,
             (r"/(.*)", Main),
         ],
         hub_auth=hub_auth,
         hub=hub,
-        github=github,
-        github_calls={},
+        connections=connections,
+        broker_calls={},
         assistant=options,
         signin_cache={},
         cookie_secret=cookie_secret,

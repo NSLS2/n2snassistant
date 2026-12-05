@@ -10,7 +10,7 @@ import urllib.parse
 
 import pytest
 
-from n2snassistant.server.holder import EntraError, GitHubError, Holder, serve
+from n2snassistant.server.holder import BrokerError, EntraError, Holder, serve
 
 
 def _jwt(claims: dict) -> str:
@@ -401,11 +401,13 @@ def test_harden_process_makes_child_non_dumpable():
     assert out.stdout.strip() == "0"
 
 
-# -- GitHub -------------------------------------------------------------------
+# -- connections (GitHub, Slack) ------------------------------------------------
+
+PROVIDERS = ["github", "slack"]
 
 
 class FakeBroker:
-    """The router's GitHub endpoints: records what the holder sent."""
+    """The router's connection endpoints: records what the holder sent."""
 
     def __init__(self, base_url, hub_token):
         self.base_url = base_url
@@ -413,48 +415,58 @@ class FakeBroker:
         self.exchanged = []
         self.refreshed = []
         self.revoked = []
-        self.fail = {}  # op -> GitHubError
+        self.fail = {}  # op -> BrokerError
         self.n = 0
 
-    def _tokens(self, expires_in=3600):
+    def _tokens(self, provider, expires_in=3600):
         self.n += 1
         return {
-            "access_token": f"ghu_{self.n}",
-            "refresh_token": f"ghr_{self.n}",
+            "access_token": f"{provider}-access-{self.n}",
+            "refresh_token": f"{provider}-refresh-{self.n}",
             "expires_in": expires_in,
         }
 
-    def exchange(self, code, verifier):
-        self.exchanged.append((code, verifier))
+    def exchange(self, provider, code, verifier):
+        self.exchanged.append((provider, code, verifier))
         if "exchange" in self.fail:
             raise self.fail["exchange"]
-        return {**self._tokens(), "login": "octocat"}
+        return {**self._tokens(provider), "login": f"user-of-{provider}"}
 
-    def refresh(self, refresh_token):
-        self.refreshed.append(refresh_token)
+    def refresh(self, provider, refresh_token):
+        self.refreshed.append((provider, refresh_token))
         if "refresh" in self.fail:
             raise self.fail["refresh"]
-        return self._tokens()
+        return self._tokens(provider)
 
-    def revoke(self, access_token):
-        self.revoked.append(access_token)
+    def revoke(self, provider, access_token):
+        self.revoked.append((provider, access_token))
         if "revoke" in self.fail:
             raise self.fail["revoke"]
         return {"ok": True}
 
 
-GITHUB = {
-    "client_id": "Iv-gh",
-    "authorize_url": "https://github.example/login/oauth/authorize",
-    "redirect_uri": "https://assistant.example/_assistant/github/callback",
-    "broker_url": "https://assistant.example/_assistant/github",
+CONNECTIONS = {
+    "broker_url": "https://assistant.example/_assistant",
     "hub_token": "hub-token",
+    "providers": {
+        "github": {
+            "client_id": "Iv-gh",
+            "authorize_url": "https://github.example/login/oauth/authorize",
+            "redirect_uri": "https://assistant.example/_assistant/github/callback",
+        },
+        "slack": {
+            "client_id": "slack-client",
+            "authorize_url": "https://slack.example/oauth/v2/authorize",
+            "redirect_uri": "https://assistant.example/_assistant/slack/callback",
+            "query": {"user_scope": "channels:read,users:read"},
+        },
+    },
 }
 
 
 @pytest.fixture
-def gh(tmp_path, clock):
-    h = Holder(entra_factory=FakeEntra, now=clock, github_factory=FakeBroker)
+def conns(tmp_path, clock):
+    h = Holder(entra_factory=FakeEntra, now=clock, broker_factory=FakeBroker)
     reply = h.handle(
         {
             "op": "configure",
@@ -465,148 +477,238 @@ def gh(tmp_path, clock):
             "creds_dir": str(tmp_path / "creds"),
             "min_ttl": 1800,
             "refresh_interval": 900,
-            "github": GITHUB,
+            "connections": CONNECTIONS,
         }
     )
     assert reply == {"ok": True}
     return h
 
 
-def _connect(gh, code="gh-code"):
-    begin = gh.handle({"op": "github_begin"})
-    reply = gh.handle({"op": "github_finish", "code": code, "state": begin["state"]})
+def _connect(h, provider, code="the-code"):
+    begin = h.handle({"op": "connect_begin", "provider": provider})
+    reply = h.handle(
+        {"op": "connect_finish", "provider": provider, "code": code, "state": begin["state"]}
+    )
     return begin, reply
 
 
-def _token_file(tmp_path):
-    return tmp_path / "creds" / "github" / "token"
+def _file(tmp_path, provider):
+    return tmp_path / "creds" / provider / "token"
 
 
-def test_github_is_off_without_configuration(holder):
-    assert holder.handle({"op": "github_begin"}) == {"ok": False, "error": "github_not_configured"}
-    assert "github" not in holder.handle({"op": "status"})
+def test_connections_are_off_without_configuration(holder):
+    assert holder.handle({"op": "connect_begin", "provider": "github"}) == {
+        "ok": False,
+        "error": "unknown_provider",
+    }
+    assert "connections" not in holder.handle({"op": "status"})
 
 
-def test_github_begin_is_a_pkce_authorize_url(gh):
-    begin = gh.handle({"op": "github_begin"})
+def test_an_unconfigured_provider_is_refused(conns):
+    for op in ("connect_begin", "connect_finish", "connect_refresh", "connect_logout"):
+        assert conns.handle({"op": op, "provider": "gitlab"})["error"] == "unknown_provider"
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_begin_is_a_pkce_authorize_url(conns, provider):
+    begin = conns.handle({"op": "connect_begin", "provider": provider})
+    cfg = CONNECTIONS["providers"][provider]
     url = urllib.parse.urlparse(begin["authorize_url"])
     q = urllib.parse.parse_qs(url.query)
-    assert url.geturl().startswith("https://github.example/login/oauth/authorize?")
-    assert q["client_id"] == ["Iv-gh"]
-    assert q["redirect_uri"] == [GITHUB["redirect_uri"]]
+    assert url.geturl().startswith(cfg["authorize_url"] + "?")
+    assert q["client_id"] == [cfg["client_id"]]
+    assert q["redirect_uri"] == [cfg["redirect_uri"]]
     assert q["state"] == [begin["state"]]
     assert q["code_challenge_method"] == ["S256"]
     assert "client_secret" not in q
+    assert q.get("user_scope") == (["channels:read,users:read"] if provider == "slack" else None)
 
 
-def test_github_token_file_exists_empty_from_the_start(gh, tmp_path):
-    assert _token_file(tmp_path).read_text() == ""
+def test_token_files_exist_empty_from_the_start(conns, tmp_path):
+    for provider in PROVIDERS:
+        assert _file(tmp_path, provider).read_text() == ""
 
 
-def test_github_finish_sends_the_verifier_and_writes_the_token(gh, tmp_path):
-    begin, reply = _connect(gh)
-    assert reply == {"ok": True, "login": "octocat"}
-    code, verifier = gh.github.exchanged[0]
-    assert code == "gh-code"
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_finish_sends_the_verifier_and_writes_the_token(conns, tmp_path, provider):
+    begin, reply = _connect(conns, provider)
+    assert reply == {"ok": True, "login": f"user-of-{provider}"}
+    _, code, verifier = conns.broker.exchanged[0]
+    assert code == "the-code"
     challenge = urllib.parse.parse_qs(urllib.parse.urlparse(begin["authorize_url"]).query)[
         "code_challenge"
     ][0]
     digest = hashlib.sha256(verifier.encode()).digest()
     assert base64.urlsafe_b64encode(digest).rstrip(b"=").decode() == challenge
-    assert _token_file(tmp_path).read_text() == "ghu_1"
-    status = gh.handle({"op": "status"})
-    assert status["github"]["connected"] is True and status["github"]["login"] == "octocat"
-    assert "ghu_1" not in json.dumps(status) and "ghr_1" not in json.dumps(status)
+    assert _file(tmp_path, provider).read_text() == f"{provider}-access-1"
+    status = conns.handle({"op": "status"})
+    assert status["connections"][provider]["connected"] is True
+    assert status["connections"][provider]["login"] == f"user-of-{provider}"
+    assert f"{provider}-access-1" not in json.dumps(status)
+    assert f"{provider}-refresh-1" not in json.dumps(status)
 
 
-def test_github_finish_refuses_an_unknown_or_old_state(gh, clock):
-    assert gh.handle({"op": "github_finish", "code": "c", "state": "nope"})["error"] == (
-        "unknown_state"
+def test_providers_are_independent(conns, tmp_path):
+    _connect(conns, "github")
+    status = conns.handle({"op": "status"})["connections"]
+    assert status["github"]["connected"] is True and status["slack"]["connected"] is False
+    assert _file(tmp_path, "slack").read_text() == ""
+    _connect(conns, "slack")
+    conns.handle({"op": "connect_logout", "provider": "github"})
+    status = conns.handle({"op": "status"})["connections"]
+    assert status["github"]["connected"] is False and status["slack"]["connected"] is True
+    assert _file(tmp_path, "slack").read_text().startswith("slack-access-")
+
+
+def test_a_state_belongs_to_its_provider(conns):
+    begin = conns.handle({"op": "connect_begin", "provider": "github"})
+    reply = conns.handle(
+        {"op": "connect_finish", "provider": "slack", "code": "c", "state": begin["state"]}
     )
-    begin = gh.handle({"op": "github_begin"})
+    assert reply["error"] == "unknown_state" and conns.broker.exchanged == []
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_finish_refuses_an_unknown_or_old_state(conns, clock, provider):
+    reply = conns.handle(
+        {"op": "connect_finish", "provider": provider, "code": "c", "state": "nope"}
+    )
+    assert reply["error"] == "unknown_state"
+    begin = conns.handle({"op": "connect_begin", "provider": provider})
     clock.t += 601
-    reply = gh.handle({"op": "github_finish", "code": "c", "state": begin["state"]})
+    reply = conns.handle(
+        {"op": "connect_finish", "provider": provider, "code": "c", "state": begin["state"]}
+    )
     assert reply["error"] == "expired_state"
-    assert gh.github.exchanged == []
+    assert conns.broker.exchanged == []
 
 
-def test_github_state_is_single_use(gh):
-    begin, _ = _connect(gh)
-    again = gh.handle({"op": "github_finish", "code": "c", "state": begin["state"]})
-    assert again["error"] == "unknown_state" and len(gh.github.exchanged) == 1
+def test_a_state_is_single_use(conns):
+    begin, _ = _connect(conns, "slack")
+    again = conns.handle(
+        {"op": "connect_finish", "provider": "slack", "code": "c", "state": begin["state"]}
+    )
+    assert again["error"] == "unknown_state" and len(conns.broker.exchanged) == 1
 
 
-def test_github_exchange_error_leaves_nothing_connected(gh, tmp_path):
-    gh.github.fail["exchange"] = GitHubError("bad_verification_code", "no")
-    _, reply = _connect(gh)
-    assert reply["ok"] is False and reply["error"] == "bad_verification_code"
-    assert _token_file(tmp_path).read_text() == ""
-    status = gh.handle({"op": "status"})
-    assert status["github"]["connected"] is False
-    assert status["github"]["error"]["error"] == "bad_verification_code"
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_an_exchange_error_leaves_nothing_connected(conns, tmp_path, provider):
+    conns.broker.fail["exchange"] = BrokerError("wrong_workspace", "not nsls2")
+    _, reply = _connect(conns, provider)
+    assert reply["ok"] is False and reply["error"] == "wrong_workspace"
+    assert _file(tmp_path, provider).read_text() == ""
+    status = conns.handle({"op": "status"})["connections"][provider]
+    assert status["connected"] is False and status["error"]["error"] == "wrong_workspace"
 
 
-def test_github_refresh_keeps_the_newest_token_in_the_same_file(gh, tmp_path, clock):
-    _connect(gh)
-    path = _token_file(tmp_path)
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_refresh_keeps_the_newest_token_in_the_same_file(conns, tmp_path, clock, provider):
+    _connect(conns, provider)
+    path = _file(tmp_path, provider)
     inode = path.stat().st_ino
-    gh.tick()  # expires in 3600 s, min_ttl 1800: nothing to do yet
-    assert gh.github.refreshed == []
+    conns.tick()  # expires in 3600 s, min_ttl 1800: nothing to do yet
+    assert conns.broker.refreshed == []
     clock.t += 2000
-    gh.tick()
-    assert gh.github.refreshed == ["ghr_1"]
-    assert path.read_text() == "ghu_2" and path.stat().st_ino == inode
+    conns.tick()
+    assert conns.broker.refreshed == [(provider, f"{provider}-refresh-1")]
+    assert path.read_text() == f"{provider}-access-2" and path.stat().st_ino == inode
     clock.t += 2000
-    gh.tick()
-    assert gh.github.refreshed == ["ghr_1", "ghr_2"]
+    conns.tick()
+    assert conns.broker.refreshed[-1] == (provider, f"{provider}-refresh-2")
 
 
-def test_github_refresh_failure_keeps_the_connection(gh, tmp_path, clock):
-    _connect(gh)
-    gh.github.fail["refresh"] = GitHubError("request_failed", "router down")
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_refresh_failure_keeps_the_connection(conns, tmp_path, clock, provider):
+    _connect(conns, provider)
+    conns.broker.fail["refresh"] = BrokerError("request_failed", "router down")
     clock.t += 2000
-    gh.tick()
-    status = gh.handle({"op": "status"})["github"]
+    conns.tick()
+    status = conns.handle({"op": "status"})["connections"][provider]
     assert status["connected"] is True and status["error"]["error"] == "request_failed"
-    assert _token_file(tmp_path).read_text() == "ghu_1"
-    gh.github.fail.clear()
+    assert _file(tmp_path, provider).read_text() == f"{provider}-access-1"
+    conns.broker.fail.clear()
     clock.t += 1000
-    gh.tick()
-    assert gh.handle({"op": "status"})["github"]["error"] is None
-    assert _token_file(tmp_path).read_text() == "ghu_2"
+    conns.tick()
+    assert conns.handle({"op": "status"})["connections"][provider]["error"] is None
+    assert _file(tmp_path, provider).read_text() == f"{provider}-access-2"
 
 
-def test_github_bad_refresh_token_disconnects(gh, tmp_path, clock):
-    _connect(gh)
-    gh.github.fail["refresh"] = GitHubError("bad_refresh_token", "expired")
+@pytest.mark.parametrize(
+    ("provider", "error"),
+    [
+        ("github", "bad_refresh_token"),
+        ("slack", "invalid_refresh_token"),
+        ("slack", "token_revoked"),
+    ],
+)
+def test_a_dead_refresh_token_disconnects(conns, tmp_path, clock, provider, error):
+    _connect(conns, provider)
+    conns.broker.fail["refresh"] = BrokerError(error, "gone")
     clock.t += 2000
-    gh.tick()
-    status = gh.handle({"op": "status"})["github"]
-    assert status["connected"] is False and status["error"]["error"] == "bad_refresh_token"
-    assert _token_file(tmp_path).read_text() == ""
+    conns.tick()
+    status = conns.handle({"op": "status"})["connections"][provider]
+    assert status["connected"] is False and status["error"]["error"] == error
+    assert _file(tmp_path, provider).read_text() == ""
 
 
-def test_github_logout_revokes_and_empties_the_file(gh, tmp_path):
-    _connect(gh)
-    assert gh.handle({"op": "github_logout"}) == {"ok": True}
-    assert gh.github.revoked == ["ghu_1"]
-    assert _token_file(tmp_path).read_text() == ""
-    assert gh.handle({"op": "status"})["github"]["connected"] is False
+def test_a_failed_refresh_is_not_repeated_within_one_attempt(conns, clock):
+    _connect(conns, "slack")
+    conns.broker.fail["refresh"] = BrokerError("request_failed", "answer lost")
+    clock.t += 2000
+    conns.tick()
+    assert len(conns.broker.refreshed) == 1
 
 
-def test_github_logout_works_when_the_revoke_fails(gh, tmp_path):
-    _connect(gh)
-    gh.github.fail["revoke"] = GitHubError("unreachable", "gone")
-    assert gh.handle({"op": "github_logout"}) == {"ok": True}
-    assert _token_file(tmp_path).read_text() == ""
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_renew_now_refreshes_a_fresh_token(conns, tmp_path, provider):
+    _connect(conns, provider)
+    reply = conns.handle({"op": "connect_refresh", "provider": provider})
+    assert reply["ok"] is True
+    assert conns.broker.refreshed == [(provider, f"{provider}-refresh-1")]
+    assert _file(tmp_path, provider).read_text() == f"{provider}-access-2"
 
 
-def test_entra_logout_also_disconnects_github(gh, tmp_path):
-    _connect(gh)
-    gh.handle({"op": "logout"})
-    assert gh.github.revoked == ["ghu_1"] and _token_file(tmp_path).read_text() == ""
+def test_renew_now_needs_a_connection(conns):
+    reply = conns.handle({"op": "connect_refresh", "provider": "slack"})
+    assert reply == {"ok": False, "error": "not_connected"}
+    assert conns.broker.refreshed == []
 
 
-def test_github_is_refreshed_without_an_entra_sign_in(gh, clock):
-    _connect(gh)
-    assert gh.seconds_to_tick() < 3600
+def test_renew_now_reports_a_dead_token(conns, tmp_path):
+    _connect(conns, "slack")
+    conns.broker.fail["refresh"] = BrokerError("invalid_refresh_token", "used")
+    reply = conns.handle({"op": "connect_refresh", "provider": "slack"})
+    assert reply["ok"] is False and reply["error"] == "invalid_refresh_token"
+    assert _file(tmp_path, "slack").read_text() == ""
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_logout_revokes_and_empties_the_file(conns, tmp_path, provider):
+    _connect(conns, provider)
+    assert conns.handle({"op": "connect_logout", "provider": provider}) == {"ok": True}
+    assert conns.broker.revoked == [(provider, f"{provider}-access-1")]
+    assert _file(tmp_path, provider).read_text() == ""
+    assert conns.handle({"op": "status"})["connections"][provider]["connected"] is False
+
+
+def test_logout_works_when_the_revoke_fails(conns, tmp_path):
+    _connect(conns, "slack")
+    conns.broker.fail["revoke"] = BrokerError("unreachable", "gone")
+    assert conns.handle({"op": "connect_logout", "provider": "slack"}) == {"ok": True}
+    assert _file(tmp_path, "slack").read_text() == ""
+
+
+def test_entra_logout_disconnects_every_provider(conns, tmp_path):
+    _connect(conns, "github")
+    _connect(conns, "slack")
+    conns.handle({"op": "logout"})
+    assert sorted(conns.broker.revoked) == [
+        ("github", "github-access-1"),
+        ("slack", "slack-access-2"),
+    ]
+    assert _file(tmp_path, "github").read_text() == _file(tmp_path, "slack").read_text() == ""
+
+
+def test_connections_are_refreshed_without_an_entra_sign_in(conns):
+    _connect(conns, "slack")
+    assert conns.seconds_to_tick() < 3600

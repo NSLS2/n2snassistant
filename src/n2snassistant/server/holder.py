@@ -24,10 +24,11 @@ descriptor. Messages are JSON objects, one per line, request then reply:
     {"op": "status"}                              -> {"signed_in": bool, "account": ..., ...}
     {"op": "refresh"}                             -> {"ok": true, "tokens": {...}}
     {"op": "logout"}                              -> {"ok": true}
-    {"op": "github_begin"}                        -> {"authorize_url": ..., "state": ...}
-    {"op": "github_finish", "code": ..., "state": ...}
+    {"op": "connect_begin", "provider": "github"} -> {"authorize_url": ..., "state": ...}
+    {"op": "connect_finish", "provider": ..., "code": ..., "state": ...}
                                                   -> {"ok": true, "login": ...} or {"ok": false}
-    {"op": "github_logout"}                       -> {"ok": true}
+    {"op": "connect_refresh", "provider": ...}    -> {"ok": true} (renew now) or {"ok": false}
+    {"op": "connect_logout", "provider": ...}     -> {"ok": true}
 
 Between requests the holder refreshes tokens whose remaining life is below
 `min_ttl` seconds, every `refresh_interval` seconds, and exits when the parent
@@ -37,12 +38,15 @@ Entra. Authorization code with PKCE (S256) for a public client, then refresh
 token grants for each API scope, as n2c-token does with MSAL. Only the token
 endpoint of the configured authority is ever contacted. Redirects are refused.
 
-GitHub (optional). A GitHub App's user token needs the app's client secret to
-redeem the code and to refresh, and that secret must not be in a user's job. So
-this process keeps the PKCE verifier and the tokens, as for Entra, and asks the
-router (which holds the secret) to do the three calls that need it, with the
-Hub API token of this server. The only address it contacts for GitHub is the
-router's. The Jupyter server sees the code and the login name, never a token.
+Connections (optional: GitHub, Slack). A GitHub App's user token needs the
+app's client secret to redeem the code and to refresh, Slack may want its own
+for a refresh, and a secret must not be in a user's job. So this process keeps
+the PKCE verifier and the tokens, as for Entra, and asks the router (which
+holds the secrets) to do the three calls that need them, with the Hub API token
+of this server. The only address it contacts for a provider is the router's.
+The Jupyter server sees the code and the login name, never a token. A
+provider's refresh token is used once (it is replaced by every refresh), so a
+refresh is never repeated within one attempt.
 """
 
 from __future__ import annotations
@@ -69,8 +73,10 @@ PENDING_MAX_AGE = 600.0
 # One token-endpoint request. The parent's call timeout must cover
 # (number of scopes + 1) of these; see holder_client.TokenHolderClient.
 ENTRA_TIMEOUT = 15.0
-# One call to the router's GitHub endpoints (which make up to two GitHub calls).
-GITHUB_TIMEOUT = 30.0
+# One call to the router's connection endpoints (which make up to two calls to the provider).
+CONNECTION_TIMEOUT = 30.0
+# A refresh answered with one of these is final: connecting again is the only way.
+DEAD_REFRESH = {"bad_refresh_token", "invalid_refresh_token", "token_revoked"}
 
 
 def harden_process() -> None:
@@ -195,14 +201,14 @@ class EntraError(Exception):
         return 50105 in self.error_codes or "AADSTS50105" in self.description
 
 
-class GitHubError(EntraError):
-    """An error from the router's GitHub endpoints (GitHub's own error names)."""
+class BrokerError(EntraError):
+    """An error from the router's connection endpoints (the provider's own error names)."""
 
 
-class GitHubBroker:
-    """The router's GitHub endpoints, called with this server's Hub API token."""
+class Broker:
+    """The router's connection endpoints, called with this server's Hub API token."""
 
-    def __init__(self, base_url: str, hub_token: str, timeout: float = GITHUB_TIMEOUT):
+    def __init__(self, base_url: str, hub_token: str, timeout: float = CONNECTION_TIMEOUT):
         base_url = base_url.rstrip("/")
         parsed = urllib.parse.urlparse(base_url)
         loopback = parsed.hostname in ("127.0.0.1", "localhost", "::1")
@@ -213,9 +219,9 @@ class GitHubBroker:
         self.timeout = timeout
         self._opener = urllib.request.build_opener(_NoRedirect)
 
-    def _post(self, op: str, body: dict) -> dict:
+    def _post(self, provider: str, op: str, body: dict) -> dict:
         req = urllib.request.Request(  # noqa: S310 (scheme checked in __init__)
-            f"{self.base_url}/{op}",
+            f"{self.base_url}/{provider}/{op}",
             data=json.dumps(body).encode("utf-8"),
             headers={
                 "Authorization": f"token {self._hub_token}",
@@ -232,20 +238,33 @@ class GitHubBroker:
                 err = json.loads(e.read().decode("utf-8"))
             except ValueError:
                 err = {}
-            raise GitHubError(
+            raise BrokerError(
                 err.get("error", f"http_{e.code}"), err.get("detail", str(e))
             ) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
-            raise GitHubError("request_failed", str(e)) from None
+            raise BrokerError("request_failed", str(e)) from None
 
-    def exchange(self, code: str, verifier: str) -> dict:
-        return self._post("exchange", {"code": code, "code_verifier": verifier})
+    def exchange(self, provider: str, code: str, verifier: str) -> dict:
+        return self._post(provider, "exchange", {"code": code, "code_verifier": verifier})
 
-    def refresh(self, refresh_token: str) -> dict:
-        return self._post("refresh", {"refresh_token": refresh_token})
+    def refresh(self, provider: str, refresh_token: str) -> dict:
+        return self._post(provider, "refresh", {"refresh_token": refresh_token})
 
-    def revoke(self, access_token: str) -> dict:
-        return self._post("revoke", {"access_token": access_token})
+    def revoke(self, provider: str, access_token: str) -> dict:
+        return self._post(provider, "revoke", {"access_token": access_token})
+
+
+class Connection:
+    """The state of one provider: tokens in memory, the pending connects."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.pending: dict[str, tuple[str, float]] = {}  # state -> (verifier, started_at)
+        self.refresh: str | None = None
+        self.access: str | None = None
+        self.login: str | None = None
+        self.expires_at = 0.0
+        self.error: dict | None = None
 
 
 class TokenStore:
@@ -306,9 +325,9 @@ class Holder:
     process: `handle()` takes a request dict and returns a reply dict, and
     `tick()` does the periodic refresh."""
 
-    def __init__(self, entra_factory=EntraClient, now=time.time, github_factory=GitHubBroker):
+    def __init__(self, entra_factory=EntraClient, now=time.time, broker_factory=Broker):
         self._entra_factory = entra_factory
-        self._github_factory = github_factory
+        self._broker_factory = broker_factory
         self._now = now
         self.configured = False
         self.entra: EntraClient | None = None
@@ -328,15 +347,9 @@ class Holder:
         self.no_access: set[str] = set()
         self.last_error: dict | None = None
         self._next_tick = 0.0
-        # GitHub (optional): configured when `configure` carries "github".
-        self.github: GitHubBroker | None = None
-        self._gh_cfg: dict = {}
-        self._gh_pending: dict[str, tuple[str, float]] = {}  # state -> (verifier, started_at)
-        self._gh_refresh: str | None = None
-        self._gh_access: str | None = None
-        self.gh_login: str | None = None
-        self.gh_expires_at = 0.0
-        self.gh_error: dict | None = None
+        # Connections (optional): configured when `configure` carries "connections".
+        self.broker: Broker | None = None
+        self.conns: dict[str, Connection] = {}
 
     # -- protocol -----------------------------------------------------------
 
@@ -362,12 +375,13 @@ class Holder:
                 return {"ok": True, "tokens": self._public_tokens()}
             if op == "logout":
                 self._logout()
-                self._github_disconnect()
+                for name in self.conns:
+                    self._disconnect(name)
                 return {"ok": True}
-            if op in ("github_begin", "github_finish", "github_logout"):
-                if self.github is None:
-                    return {"ok": False, "error": "github_not_configured"}
-                return getattr(self, "_" + op)(req)
+            if op in ("connect_begin", "connect_finish", "connect_refresh", "connect_logout"):
+                if req.get("provider") not in self.conns:
+                    return {"ok": False, "error": "unknown_provider"}
+                return getattr(self, "_" + op)(req["provider"], req)
             return {"ok": False, "error": "unknown_op", "detail": str(op)}
         except EntraError as e:
             self.last_error = {"error": e.error, "detail": e.description, "at": self._now()}
@@ -390,9 +404,10 @@ class Holder:
             return {"ok": False, "error": "bad_signin_api"}
         if not isinstance(req.get("redirect_uri"), str) or not req["redirect_uri"]:
             return {"ok": False, "error": "redirect_uri_required"}
-        github = req.get("github")
+        connections = req.get("connections") or {}
+        providers = connections.get("providers") or {}
         try:
-            store = TokenStore(req["creds_dir"], [*scopes, *(["github"] if github else [])])
+            store = TokenStore(req["creds_dir"], [*scopes, *providers])
         except OSError as e:
             # The per-job directory the site provides is missing or not ours
             # (the prolog did not run, or the path is wrong): say so plainly,
@@ -410,9 +425,9 @@ class Holder:
         self.min_ttl = int(req.get("min_ttl", self.min_ttl))
         self.refresh_interval = int(req.get("refresh_interval", self.refresh_interval))
         self.verify_claim = str(req.get("verify_claim", self.verify_claim))
-        if github:
-            self._gh_cfg = dict(github)
-            self.github = self._github_factory(github["broker_url"], github["hub_token"])
+        if providers:
+            self.conns = {name: Connection(dict(cfg)) for name, cfg in providers.items()}
+            self.broker = self._broker_factory(connections["broker_url"], connections["hub_token"])
         self.configured = True
         return {"ok": True}
 
@@ -482,92 +497,106 @@ class Holder:
             "no_access": sorted(self.no_access),
             "last_error": self.last_error,
         }
-        if self.github is not None:
-            out["github"] = {
-                "connected": self._gh_refresh is not None,
-                "login": self.gh_login,
-                "expires_at": self.gh_expires_at if self._gh_refresh else None,
-                "error": self.gh_error,
+        if self.conns:
+            out["connections"] = {
+                name: {
+                    "connected": c.refresh is not None,
+                    "login": c.login,
+                    "expires_at": c.expires_at if c.refresh else None,
+                    "error": c.error,
+                }
+                for name, c in self.conns.items()
             }
         return out
 
-    # -- GitHub ---------------------------------------------------------------
+    # -- connections ----------------------------------------------------------
 
-    def _github_begin(self, req: dict) -> dict:
+    def _connect_begin(self, name: str, req: dict) -> dict:
+        conn = self.conns[name]
         verifier = _b64url(secrets.token_bytes(64))
         challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
         state = _b64url(secrets.token_bytes(24))
         now = self._now()
-        self._gh_pending = {
-            s: p for s, p in self._gh_pending.items() if now - p[1] < PENDING_MAX_AGE
-        }
-        self._gh_pending[state] = (verifier, now)
+        conn.pending = {s: p for s, p in conn.pending.items() if now - p[1] < PENDING_MAX_AGE}
+        conn.pending[state] = (verifier, now)
         query = {
-            "client_id": self._gh_cfg["client_id"],
-            "redirect_uri": self._gh_cfg["redirect_uri"],
+            "client_id": conn.cfg["client_id"],
+            "redirect_uri": conn.cfg["redirect_uri"],
             "state": state,
             "code_challenge": challenge,
             "code_challenge_method": "S256",
+            **conn.cfg.get("query", {}),
         }
-        url = self._gh_cfg["authorize_url"] + "?" + urllib.parse.urlencode(query)
+        url = conn.cfg["authorize_url"] + "?" + urllib.parse.urlencode(query)
         return {"authorize_url": url, "state": state}
 
-    def _github_finish(self, req: dict) -> dict:
+    def _connect_finish(self, name: str, req: dict) -> dict:
+        conn = self.conns[name]
         state = req.get("state", "")
-        pending = self._gh_pending.pop(state, None) if isinstance(state, str) else None
+        pending = conn.pending.pop(state, None) if isinstance(state, str) else None
         if pending is None:
             return {"ok": False, "error": "unknown_state"}
         verifier, started = pending
         if self._now() - started > PENDING_MAX_AGE:
             return {"ok": False, "error": "expired_state"}
         try:
-            out = self.github.exchange(str(req.get("code", "")), verifier)
-        except GitHubError as e:
-            self.gh_error = {"error": e.error, "detail": e.description, "at": self._now()}
+            out = self.broker.exchange(name, str(req.get("code", "")), verifier)
+        except BrokerError as e:
+            conn.error = {"error": e.error, "detail": e.description, "at": self._now()}
             return {"ok": False, "error": e.error, "detail": e.description}
-        self._github_store(out)
-        return {"ok": True, "login": self.gh_login}
+        self._store_connection(name, out)
+        return {"ok": True, "login": conn.login}
 
-    def _github_logout(self, req: dict) -> dict:
-        self._github_disconnect()
+    def _connect_refresh(self, name: str, req: dict) -> dict:
+        """Renew now."""
+        conn = self.conns[name]
+        if conn.refresh is None:
+            return {"ok": False, "error": "not_connected"}
+        self._refresh_connection(name, force=True)
+        if conn.error:
+            return {"ok": False, "error": conn.error["error"], "detail": conn.error["detail"]}
+        return {"ok": True, "expires_at": conn.expires_at}
+
+    def _connect_logout(self, name: str, req: dict) -> dict:
+        self._disconnect(name)
         return {"ok": True}
 
-    def _github_store(self, out: dict) -> None:
-        # Write the file before the old refresh token is dropped: GitHub
+    def _store_connection(self, name: str, out: dict) -> None:
+        conn = self.conns[name]
+        # Write the file before the old refresh token is dropped: the provider
         # replaces the refresh token on every refresh, and only the newest works.
-        self.store.write("github", out["access_token"])
-        self._gh_access = out["access_token"]
-        self._gh_refresh = out["refresh_token"]
-        self.gh_expires_at = self._now() + float(out.get("expires_in", 28800))
-        self.gh_login = out.get("login") or self.gh_login
-        self.gh_error = None
+        self.store.write(name, out["access_token"])
+        conn.access = out["access_token"]
+        conn.refresh = out["refresh_token"]
+        conn.expires_at = self._now() + float(out.get("expires_in", 3600))
+        conn.login = out.get("login") or conn.login
+        conn.error = None
 
-    def _github_disconnect(self) -> None:
-        """Forget the GitHub tokens and empty their file. The revoke is best
-        effort: the router may be unreachable (a job that is ending)."""
-        if self.github is None:
-            return
-        if self._gh_access:
+    def _disconnect(self, name: str) -> None:
+        """Forget the tokens and empty their file. The revoke is best effort:
+        the router may be unreachable (a job that is ending)."""
+        conn = self.conns[name]
+        if conn.access:
             try:
-                self.github.revoke(self._gh_access)
-            except GitHubError:
+                self.broker.revoke(name, conn.access)
+            except BrokerError:
                 pass
-        self._gh_refresh = self._gh_access = self.gh_login = None
-        self.gh_expires_at = 0.0
-        self.store.clear("github")
+        conn.refresh = conn.access = conn.login = None
+        conn.expires_at = 0.0
+        self.store.clear(name)
 
-    def _refresh_github(self, force: bool = False) -> None:
-        if self._gh_refresh is None:
+    def _refresh_connection(self, name: str, force: bool = False) -> None:
+        conn = self.conns[name]
+        if conn.refresh is None:
             return
-        if not force and self.gh_expires_at - self._now() > self.min_ttl:
+        if not force and conn.expires_at - self._now() > self.min_ttl:
             return
         try:
-            self._github_store(self.github.refresh(self._gh_refresh))
-        except GitHubError as e:
-            self.gh_error = {"error": e.error, "detail": e.description, "at": self._now()}
-            if e.error == "bad_refresh_token":
-                # Expired or revoked on GitHub: connecting again is the only way.
-                self._github_disconnect()
+            self._store_connection(name, self.broker.refresh(name, conn.refresh))
+        except BrokerError as e:
+            conn.error = {"error": e.error, "detail": e.description, "at": self._now()}
+            if e.error in DEAD_REFRESH:
+                self._disconnect(name)
 
     def _logout(self) -> None:
         self._refresh_token = None
@@ -654,20 +683,24 @@ class Holder:
 
     # -- periodic -----------------------------------------------------------
 
+    def _connected(self) -> bool:
+        return any(c.refresh is not None for c in self.conns.values())
+
     def seconds_to_tick(self) -> float:
-        if self._refresh_token is None and self._gh_refresh is None:
+        if self._refresh_token is None and not self._connected():
             return 3600.0
         return max(0.0, self._next_tick - self._now())
 
     def tick(self) -> None:
-        if self._refresh_token is None and self._gh_refresh is None:
+        if self._refresh_token is None and not self._connected():
             return
         if self._now() >= self._next_tick:
             try:
                 self._refresh_all(force=False)
             except EntraError as e:
                 self.last_error = {"error": e.error, "detail": e.description, "at": self._now()}
-            self._refresh_github()
+            for name in self.conns:
+                self._refresh_connection(name)
             self._next_tick = self._now() + self.refresh_interval
 
 

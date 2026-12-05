@@ -9,13 +9,15 @@ own Hub token; they are plain JSON APIs, never shown to a browser directly.
     GET  /assistant/status
          -> {"signed_in": ..., "account": ..., "tokens": ..., "opencode": {...}}
     POST /assistant/auth/logout  -> {"ok": true}
-    POST /assistant/github/start   -> {"authorize_url": ..., "state": ...}
-    POST /assistant/github/finish  {"code": ..., "state": ...}
+    POST /assistant/connections/<provider>/start    -> {"authorize_url": ..., "state": ...}
+    POST /assistant/connections/<provider>/finish   {"code": ..., "state": ...}
          -> {"ok": true, "login": ...} | {"ok": false, "error": ...}
-    POST /assistant/github/logout  -> {"ok": true}
+    POST /assistant/connections/<provider>/refresh  -> {"ok": true} (renew now) | {"ok": false, ...}
+    POST /assistant/connections/<provider>/logout   -> {"ok": true}
 
-The GitHub endpoints exist when GitHub is configured; the status then carries a
-`github` section ({"connected", "login", "expires_at", "error"}).
+The connection endpoints exist for the providers that are configured (github, slack);
+the status then carries a `connections` section, one entry per provider:
+{"connected", "login", "expires_at", "error"}.
 """
 
 from __future__ import annotations
@@ -113,26 +115,20 @@ class StatusHandler(_AssistantAPI):
         self.finish(json.dumps(reply))
 
 
-class GitHubStartHandler(_AssistantAPI):
-    @web.authenticated
-    async def post(self):
-        self.finish(json.dumps(await self.holder_call("github_begin")))
+class ConnectionHandler(_AssistantAPI):
+    """The connection endpoints: the provider and the operation come from the path."""
 
-
-class GitHubFinishHandler(_AssistantAPI):
     @web.authenticated
-    async def post(self):
-        data = self.body()
-        code, state = data.get("code"), data.get("state")
-        if not isinstance(code, str) or not isinstance(state, str) or not code or not state:
-            raise web.HTTPError(400, "code and state are required")
-        reply = await self.holder_call("github_finish", code=code, state=state)
-        if not reply.get("ok"):
+    async def post(self, provider, action):
+        fields = {}
+        if action == "finish":
+            data = self.body()
+            code, state = data.get("code"), data.get("state")
+            if not isinstance(code, str) or not isinstance(state, str) or not code or not state:
+                raise web.HTTPError(400, "code and state are required")
+            fields = {"code": code, "state": state}
+        op = {"start": "connect_begin", "finish": "connect_finish"}.get(action, f"connect_{action}")
+        reply = await self.holder_call(op, provider=provider, **fields)
+        if reply.get("ok") is False:
             self.set_status(400)
         self.finish(json.dumps(reply))
-
-
-class GitHubLogoutHandler(_AssistantAPI):
-    @web.authenticated
-    async def post(self):
-        self.finish(json.dumps(await self.holder_call("github_logout")))

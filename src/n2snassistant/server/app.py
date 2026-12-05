@@ -36,9 +36,7 @@ from .auth import (
     AuthFinishHandler,
     AuthLogoutHandler,
     AuthStartHandler,
-    GitHubFinishHandler,
-    GitHubLogoutHandler,
-    GitHubStartHandler,
+    ConnectionHandler,
     StatusHandler,
 )
 from .holder_client import TokenHolderClient
@@ -103,6 +101,37 @@ class AssistantServerExtension(ExtensionApp):
     github_url = Unicode(
         "https://github.com",
         help="GitHub's web address, where the browser is sent to authorize.",
+    ).tag(config=True)
+    # -- Slack ----------------------------------------------------------------
+    slack_client_id = Unicode(
+        "",
+        help="Client ID of the Slack app behind the opt-in Slack connection (a read-only "
+        "user token). Empty disables it. The token file is <creds_dir>/slack/token.",
+    ).tag(config=True)
+    slack_url = Unicode(
+        "https://slack.com",
+        help="Slack's web address, where the browser is sent to authorize.",
+    ).tag(config=True)
+    slack_user_scopes = List(
+        Unicode(),
+        default_value=[
+            "channels:read",
+            "channels:history",
+            "groups:read",
+            "groups:history",
+            "users:read",
+            "users:read.email",
+            "search:read",
+            "canvases:read",
+            "lists:read",
+            "files:read",
+            "usergroups:read",
+            "pins:read",
+            "bookmarks:read",
+            "reactions:read",
+        ],
+        help="The user scopes requested at the Slack sign-in: read only, no direct messages "
+        "(the same list as the Slack app's manifest).",
     ).tag(config=True)
     # -- token files ----------------------------------------------------------
     creds_dir = Unicode(
@@ -185,8 +214,10 @@ class AssistantServerExtension(ExtensionApp):
                 )
                 break
         self.holder = None
-        if self.github_client_id and not self.client_id:
-            raise ValueError("AssistantServerExtension: github_client_id needs client_id")
+        if (self.github_client_id or self.slack_client_id) and not self.client_id:
+            raise ValueError(
+                "AssistantServerExtension: github_client_id and slack_client_id need client_id"
+            )
         if self.client_id:
             settings = {
                 "authority": self.authority,
@@ -199,16 +230,28 @@ class AssistantServerExtension(ExtensionApp):
                 "refresh_interval": self.refresh_interval,
                 "verify_claim": self.verify_claim,
             }
+            providers = {}
+            parsed = urllib.parse.urlparse(self.redirect_uri)
+            router = f"{parsed.scheme}://{parsed.netloc}/_assistant"
             if self.github_client_id:
-                parsed = urllib.parse.urlparse(self.redirect_uri)
-                router = f"{parsed.scheme}://{parsed.netloc}/_assistant/github"
-                settings["github"] = {
+                providers["github"] = {
                     "client_id": self.github_client_id,
                     "authorize_url": self.github_url.rstrip("/") + "/login/oauth/authorize",
-                    "redirect_uri": router + "/callback",
+                    "redirect_uri": router + "/github/callback",
+                }
+            if self.slack_client_id:
+                providers["slack"] = {
+                    "client_id": self.slack_client_id,
+                    "authorize_url": self.slack_url.rstrip("/") + "/oauth/v2/authorize",
+                    "redirect_uri": router + "/slack/callback",
+                    "query": {"user_scope": ",".join(self.slack_user_scopes)},
+                }
+            if providers:
+                settings["connections"] = {
                     "broker_url": router,
                     # The router checks it with the Hub: it names this server's user.
                     "hub_token": os.environ["JUPYTERHUB_API_TOKEN"],
+                    "providers": providers,
                 }
             self.holder = TokenHolderClient(settings, log=self.log)
         self.opencode_state = {}
@@ -230,21 +273,23 @@ class AssistantServerExtension(ExtensionApp):
                 ("/assistant/auth/start", AuthStartHandler, api),
                 ("/assistant/auth/finish", AuthFinishHandler, api),
                 ("/assistant/auth/logout", AuthLogoutHandler, api),
-                ("/assistant/github/start", GitHubStartHandler, api),
-                ("/assistant/github/finish", GitHubFinishHandler, api),
-                ("/assistant/github/logout", GitHubLogoutHandler, api),
+                (
+                    r"/assistant/connections/([a-z]+)/(start|finish|refresh|logout)",
+                    ConnectionHandler,
+                    api,
+                ),
                 ("/assistant/status", StatusHandler, api),
             ]
         )
 
     async def stop_extension(self):
         if self.holder is not None:
-            if self.github_client_id and self.holder.alive:
-                # Revoke the GitHub token with the job (best effort).
+            if (self.github_client_id or self.slack_client_id) and self.holder.alive:
+                # Revoke the connections' tokens with the job (best effort).
                 try:
-                    await asyncio.wait_for(self.holder.call("github_logout"), 20)
+                    await asyncio.wait_for(self.holder.call("logout"), 25)
                 except Exception as e:  # noqa: BLE001
-                    self.log.warning("github revoke at stop failed: %s", e)
+                    self.log.warning("revoking the connections at stop failed: %s", e)
             self.holder.stop()
         proc = self.opencode_state.get("proc")
         if proc is not None and hasattr(proc, "kill"):

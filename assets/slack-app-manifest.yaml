@@ -1,0 +1,42 @@
+# Slack app manifest for "NSLS-II Assistant", the Slack connection of the OpenCode web assistant
+# (NSLS2/n2snassistant). Create it at https://api.slack.com/apps: Create New App, From a manifest,
+# workspace nsls2, paste this file.
+#
+# Read only. One USER token per person, from the browser sign-in at the assistant's Connections page
+# (/_assistant/connections), kept by the token holder in that person's job. No bot user, no write scope,
+# no direct-message scope. `search:read` still finds direct-message text; the slack-read skill drops those
+# hits unless --allow-dm is given and the user named the conversation.
+#
+# PKCE and token rotation cannot be turned off again (PKCE only through Slack support). With PKCE on,
+# Slack expires refresh tokens after 30 days; the assistant's job ends within a day.
+#
+# The redirect URL is the router's callback on the published host name. Add the production host
+# (https://assistant.nsls2.bnl.gov/_assistant/slack/callback) when the production assistant exists.
+display_information:
+  name: NSLS-II Assistant
+  description: Read-only Slack access for the NSLS-II OpenCode web assistant. User tokens only, no bot, no write scopes.
+  background_color: "#105c78"
+oauth_config:
+  redirect_urls:
+    - https://assistant-dev.nsls2.bnl.gov/_assistant/slack/callback
+  pkce_enabled: true
+  scopes:
+    user:
+      - channels:read     # list public channels
+      - channels:history  # read public channels
+      - groups:read       # list private channels the person is in
+      - groups:history    # read private channels the person is in
+      - users:read        # look people up
+      - users:read.email  # look people up by e-mail
+      - search:read       # search.messages
+      - canvases:read     # canvases.getContent
+      - lists:read        # slackLists.items.list
+      - files:read        # download the attachment of a message
+      - usergroups:read   # turn a @group mention into its name
+      - pins:read         # pinned messages of a channel
+      - bookmarks:read    # bookmarks of a channel
+      - reactions:read    # who reacted to a message with what
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: true

@@ -195,31 +195,52 @@ the GitHub App.
 
 Artwork courtesy of Brookhaven National Laboratory.
 
-## GitHub (optional)
+## Connections: GitHub and Slack (optional)
 
-A user can connect GitHub at `/_assistant/github`, which puts a read-only
-GitHub token in `creds/github/token` next to the others, so `gh` and the
-`github-pat` skill work inside OpenCode. It uses a GitHub App's user token.
-GitHub needs the app's client secret to redeem the code and to refresh (PKCE
-does not replace it), and that secret must not be in a user's job. So:
+A user can connect GitHub and Slack at `/_assistant/connections`, one section
+each (Connect, Renew now, Disconnect). The token goes to
+`creds/github/token` or `creds/slack/token` next to the others, so `gh`, the
+`github-pat` skill and the `slack-read` skill work inside OpenCode. Both
+connections are opt-in, independent of each other and of the Entra sign-in, and
+read only. Each uses an OAuth app's user token; the apps' secrets must not be in
+a user's job, so:
 
 - The **token holder** keeps the PKCE verifier and the tokens, as for Entra.
   The Jupyter server sees only the code and the login name.
-- The **router**, on the Hub host, holds the client secret (from the
-  `N2SNASSISTANT_GITHUB_CLIENT_SECRET` environment variable, never a flag) and
-  makes the three calls that need it. The holder asks for them at
-  `/_assistant/github/exchange`, `/refresh` and `/revoke` with the Hub API token
-  of its server, which the router checks with the Hub (`GET /hub/api/user`),
-  limited to 30 calls a minute per user. A browser cookie is not accepted
-  there.
-- The connection is opt-in and independent of the Entra sign-in. The holder
-  keeps only the newest refresh token (GitHub replaces it on every refresh),
-  renews the 8 hour token when under `min_ttl` is left, and revokes it when
-  the user disconnects, signs out of the assistant or the server stops.
-- Needs a GitHub App with expiring user tokens, the router's callback URL
-  (`<public url>/_assistant/github/callback`) and read-only permissions. The
-  device flow, a webhook and a private key are not used. Set `--github-client-id`
-  on the router and `AssistantServerExtension.github_client_id` on the server.
+- The **router**, on the Hub host, makes the three calls that may need an
+  app's client secret (`exchange`, `refresh`, `revoke`) at
+  `/_assistant/<provider>/exchange`, `/refresh` and `/revoke`. The holder asks
+  for them with the Hub API token of its server, which the router checks with
+  the Hub (`GET /hub/api/user`), limited to 30 calls a minute per user. A
+  browser cookie is not accepted there.
+- The holder keeps only the newest refresh token (both providers replace it on
+  every refresh), renews a token when under `min_ttl` is left (also on
+  Renew now), and revokes it when the user disconnects, signs out of the
+  assistant or the server stops. A refresh is never repeated within one
+  attempt, because a provider's refresh token works once.
+- The state of a provider that is not configured is simply absent: its routes
+  answer 404, and `/_assistant/github` (the page of 0.0.8 and 0.0.9) leads to
+  the connections page.
+
+**GitHub.** A GitHub App with expiring user tokens, read-only permissions and
+the router's callback URL (`<public url>/_assistant/github/callback`). GitHub
+needs the app's client secret to redeem the code and to refresh (PKCE does not
+replace it): the router reads it from `N2SNASSISTANT_GITHUB_CLIENT_SECRET`
+(never a flag). The device flow, a webhook and a private key are not used. Set
+`--github-client-id` on the router and
+`AssistantServerExtension.github_client_id` on the server.
+
+**Slack.** A Slack app with PKCE and token rotation on and user scopes only
+(`assets/slack-app-manifest.yaml`: read scopes, no direct messages, no write
+scope), redirect `<public url>/_assistant/slack/callback`. Set
+`--slack-client-id` and `--slack-team-id` (the only workspace whose tokens are
+accepted) on the router and `AssistantServerExtension.slack_client_id` on the
+server. The router refuses, and revokes, a token for another workspace or one
+that does not expire. Slack takes the code exchange without the app's client
+secret for a PKCE app, but only promises the same for a refresh with a desktop
+redirect, and this one is a web redirect. So the router uses
+`N2SNASSISTANT_SLACK_CLIENT_SECRET` when it is set, and without it names the
+problem (`client_secret_needed`) if Slack asks.
 
 ## Configuration
 

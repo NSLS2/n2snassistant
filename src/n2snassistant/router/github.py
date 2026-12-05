@@ -9,17 +9,17 @@ from __future__ import annotations
 import json
 import urllib.parse
 
-from tornado.httpclient import AsyncHTTPClient, HTTPClientError, HTTPRequest
+from .connections import Provider, ProviderError
 
 
-class GitHubError(Exception):
-    def __init__(self, error: str, description: str = ""):
-        super().__init__(error)
-        self.error = error
-        self.description = description
+class GitHubApp(Provider):
+    name = "github"
+    title = "GitHub"
+    description = (
+        "Read-only access to the repositories you can read, through the NSLS-II Assistant "
+        "GitHub App."
+    )
 
-
-class GitHubApp:
     def __init__(
         self,
         client_id: str,
@@ -29,33 +29,12 @@ class GitHubApp:
         api_url: str = "https://api.github.com",
         validate_cert: bool = True,
     ):
+        super().__init__(validate_cert)
         self.client_id = client_id
         self._secret = client_secret
         self.redirect_uri = redirect_uri
         self.url = url.rstrip("/")
         self.api_url = api_url.rstrip("/")
-        self.validate_cert = validate_cert
-        self.http = AsyncHTTPClient()
-
-    async def _fetch(self, url: str, method: str, **kwargs):
-        headers = {"Accept": "application/json", "User-Agent": "n2snassistant-router"}
-        headers.update(kwargs.pop("headers", {}))
-        req = HTTPRequest(
-            url,
-            method=method,
-            headers=headers,
-            validate_cert=self.validate_cert,
-            request_timeout=20,
-            follow_redirects=False,
-            allow_nonstandard_methods=True,
-            **kwargs,
-        )
-        try:
-            return await self.http.fetch(req)
-        except HTTPClientError as e:
-            if e.code == 599:
-                raise GitHubError("unreachable", str(e)) from None
-            raise GitHubError(f"http_{e.code}", "GitHub refused the request") from None
 
     async def _token_request(self, form: dict) -> dict:
         body = urllib.parse.urlencode(
@@ -70,10 +49,12 @@ class GitHubApp:
         data = json.loads(resp.body or b"{}")
         # GitHub answers a refused request with 200 and an error in the body.
         if "error" in data:
-            raise GitHubError(data["error"], data.get("error_description", ""))
+            raise ProviderError(data["error"], data.get("error_description", ""))
         if not data.get("access_token") or not data.get("refresh_token"):
             # A token that does not expire would never be refreshed or limited.
-            raise GitHubError("no_refresh_token", "the GitHub App must issue expiring user tokens")
+            raise ProviderError(
+                "no_refresh_token", "the GitHub App must issue expiring user tokens"
+            )
         return {
             "access_token": data["access_token"],
             "refresh_token": data["refresh_token"],
@@ -113,7 +94,7 @@ class GitHubApp:
                 auth_username=self.client_id,
                 auth_password=self._secret,
             )
-        except GitHubError as e:
+        except ProviderError as e:
             # Already gone is as good as revoked.
             if e.error != "http_404":
                 raise

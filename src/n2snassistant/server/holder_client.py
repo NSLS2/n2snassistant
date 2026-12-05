@@ -11,7 +11,7 @@ import socket
 import subprocess
 import sys
 
-from .holder import ENTRA_TIMEOUT, GITHUB_TIMEOUT
+from .holder import CONNECTION_TIMEOUT, ENTRA_TIMEOUT
 
 
 class HolderError(Exception):
@@ -31,8 +31,9 @@ class TokenHolderClient:
         # (holder.ENTRA_TIMEOUT) keeps a single slow Entra call bounded.
         if timeout is None:
             timeout = (len(settings.get("scopes") or {}) + 2) * ENTRA_TIMEOUT + 10
-            if settings.get("github"):
-                timeout += GITHUB_TIMEOUT
+            # A call may reach the router once per provider (a logout revokes each).
+            providers = (settings.get("connections") or {}).get("providers") or {}
+            timeout += CONNECTION_TIMEOUT * len(providers)
         self._timeout = timeout
         self._proc: subprocess.Popen | None = None
         self._sock: socket.socket | None = None

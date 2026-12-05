@@ -18,6 +18,8 @@ from tornado.websocket import websocket_connect
 ROUTER = "http://127.0.0.1:8700"
 HUB = "http://127.0.0.1:18000"
 GITHUB = "http://127.0.0.1:8610"
+SLACK = "http://127.0.0.1:8620"
+PAGE = "/_assistant/connections"
 RUN = pathlib.Path("dev/.run/e2e")
 USER = "jdoe"
 failures = []
@@ -43,6 +45,10 @@ def wait_for(url, seconds=60):
 
 def gh_state() -> dict:
     return requests.get(GITHUB + "/_test/state", timeout=5).json()
+
+
+def slack_state() -> dict:
+    return requests.get(SLACK + "/_test/state", timeout=5).json()
 
 
 def hub_login(session, url, user):
@@ -301,6 +307,7 @@ def main() -> int:
     connect_url = ROUTER + "/_assistant/github/connect"
     callback_url = ROUTER + "/_assistant/github/callback"
     r = s.get(ROUTER + "/_assistant/github")
+    check("the old github page leads to the connections page", r.url == ROUTER + PAGE, r.url)
     check(
         "github page offers to connect",
         r.status_code == 200 and "Connect GitHub" in r.text,
@@ -325,7 +332,7 @@ def main() -> int:
     r = s.get(loc, allow_redirects=True)
     check(
         "github connected page",
-        r.url == ROUTER + "/_assistant/github" and "Connected as" in r.text and "octocat" in r.text,
+        r.url == ROUTER + PAGE and "Connected as" in r.text and "octocat" in r.text,
         f"{r.url} {r.text[:200]}",
     )
     token = gh_file.read_text()
@@ -391,14 +398,142 @@ def main() -> int:
     r = s.get(r.headers["Location"], allow_redirects=True)
     check("connect again", "Connected as" in r.text and gh_file.read_text().startswith("ghu_"))
 
+    # 7d. Slack on the same page: a read-only user token, rotating and single use, with no
+    # client secret on the router.
+    slack_file = RUN / "creds" / USER / "slack" / "token"
+    slack_connect = ROUTER + "/_assistant/slack/connect"
+    slack_callback = ROUTER + "/_assistant/slack/callback"
+    r = s.get(ROUTER + PAGE)
+    check("the page offers to connect Slack too", "Connect Slack" in r.text, r.text[:200])
+    check(
+        "slack token file starts empty", slack_file.read_text() == "", slack_file.read_text()[:20]
+    )
+    r = s.post(
+        slack_connect, headers={**form, "Sec-Fetch-Site": "cross-site"}, allow_redirects=False
+    )
+    check("cross-site slack connect refused", r.status_code == 403, r.status_code)
+    r = s.post(slack_connect, headers=form, allow_redirects=False)
+    loc = r.headers.get("Location", "")
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)
+    scopes = (q.get("user_scope") or [""])[0].split(",")
+    check(
+        "slack connect asks for read scopes only, with pkce",
+        r.status_code == 302
+        and loc.startswith(SLACK + "/oauth/v2/authorize")
+        and q.get("code_challenge_method") == ["S256"]
+        and q.get("client_id") == ["fake-slack-client"]
+        and q.get("redirect_uri") == [slack_callback]
+        and "client_secret" not in q
+        and "channels:read" in scopes
+        and not any(
+            x.endswith(":write") or x.startswith(("im:", "mpim:", "chat:")) for x in scopes
+        ),
+        loc,
+    )
+    r = s.get(loc, allow_redirects=True)
+    check(
+        "slack connected page",
+        r.url == ROUTER + PAGE and "fake.user in fake-team" in r.text,
+        f"{r.url} {r.text[:200]}",
+    )
+    slack_token = slack_file.read_text()
+    check(
+        "slack token file written, private",
+        slack_token.startswith("xoxe.xoxp-") and (slack_file.stat().st_mode & 0o777) == 0o600,
+        slack_token[:12],
+    )
+    check(
+        "slack code redeemed once, with no client secret",
+        slack_state()["exchanges"] == 1 and slack_state()["refused"] == [],
+        slack_state(),
+    )
+    deadline = time.time() + 30
+    while time.time() < deadline and slack_state()["refreshes"] < 1:
+        time.sleep(0.5)
+    check(
+        "holder renewed the short-lived slack token through the router",
+        slack_state()["refreshes"] >= 1
+        and slack_file.read_text().startswith("xoxe.xoxp-")
+        and slack_file.read_text() != slack_token,
+        slack_state(),
+    )
+    st = slack_state()
+    check(
+        "no slack refresh token was used twice",
+        st["refresh_requests"] == st["refreshes"] and "invalid_refresh_token" not in st["refused"],
+        st,
+    )
+    before, token_before = slack_state()["refreshes"], slack_file.read_text()
+    r = s.post(ROUTER + "/_assistant/slack/renew", headers=form, allow_redirects=True)
+    check(
+        "renew now gets a new slack token",
+        slack_state()["refreshes"] == before + 1
+        and slack_file.read_text() != token_before
+        and "fake.user in fake-team" in r.text,
+        f"{slack_state()} {r.text[:120]}",
+    )
+    refreshes = slack_state()["refreshes"]
+    for what, client, headers in (
+        ("without a token", requests, {}),
+        ("with only a browser cookie", s, {"Sec-Fetch-Mode": "cors"}),
+        ("with a made-up token", requests, {"Authorization": "token nonsense"}),
+    ):
+        for op, body in (
+            ("refresh", {"refresh_token": "xoxe-1-x"}),
+            ("exchange", {"code": "c", "code_verifier": "v"}),
+            ("revoke", {"access_token": "xoxe.xoxp-x"}),
+        ):
+            r = client.post(ROUTER + f"/_assistant/slack/{op}", json=body, headers=headers)
+            check(f"slack broker {op} refused {what}", r.status_code == 401, r.status_code)
+    check("... and Slack was not called", slack_state()["refreshes"] == refreshes, slack_state())
+    r = requests.post(
+        ROUTER + "/_assistant/gitlab/refresh",
+        json={},
+        headers={"Authorization": "token x"},
+        timeout=10,
+    )
+    check("an unknown provider is a 404", r.status_code == 404, r.status_code)
+    r = s.post(slack_connect, headers=form, allow_redirects=False)
+    r = s.get(slack_callback, params={"code": "x", "state": "wrong"}, allow_redirects=False)
+    check("slack callback with the wrong state refused", r.status_code == 403, r.status_code)
+    s.post(slack_connect, headers=form, allow_redirects=False)
+    cookie = [c.value for c in s.cookies if c.name == "assistant-slack"][-1]
+    other = requests.Session()
+    other.headers.update({"Sec-Fetch-Mode": "navigate", "Accept": "text/html"})
+    other.cookies.set("assistant-slack", cookie, domain="127.0.0.1", path="/")
+    r = hub_login(other, slack_callback + "?code=x&state=y", "jroe")
+    check(
+        "another user's slack callback refused",
+        r.status_code == 403 and "another JupyterHub user" in r.text,
+        f"{r.status_code} {r.text[:160]}",
+    )
+    r = s.post(ROUTER + "/_assistant/slack/disconnect", headers=form, allow_redirects=True)
+    check(
+        "slack disconnect empties the file and revokes the token; github stays connected",
+        slack_file.read_text() == ""
+        and len(slack_state()["revoked"]) == 1
+        and "Connect Slack" in r.text
+        and gh_file.read_text().startswith("ghu_"),
+        f"{slack_state()['revoked']} {r.text[:120]}",
+    )
+    r = s.post(slack_connect, headers=form, allow_redirects=False)
+    r = s.get(r.headers["Location"], allow_redirects=True)
+    check(
+        "slack connect again",
+        "fake.user in fake-team" in r.text and slack_file.read_text().startswith("xoxe.xoxp-"),
+    )
+
     # 8. Logout clears the router cookies; the next visit goes back to the Hub.
     r = s.get(ROUTER + "/_assistant/logout")
     check("logout page", "Signed out" in r.text, r.status_code)
     check("router pages carry the icon", 'rel="icon"' in r.text and "apple-touch-icon" in r.text)
     check(
-        "logout also revokes the github token and empties its file",
-        gh_file.read_text() == "" and len(gh_state()["revoked"]) == 2,
-        gh_state()["revoked"],
+        "logout also revokes the github and slack tokens and empties their files",
+        gh_file.read_text() == ""
+        and len(gh_state()["revoked"]) == 2
+        and slack_file.read_text() == ""
+        and len(slack_state()["revoked"]) == 2,
+        f"{gh_state()['revoked']} {slack_state()['revoked']}",
     )
     r = s.get(ROUTER + "/", allow_redirects=False)
     check(
@@ -409,7 +544,7 @@ def main() -> int:
 
     # 9. Nothing secret reached a log (the Hub log has the router's and the servers').
     log = (RUN / "hub.log").read_text()
-    for needle in ("ghu_", "ghr_", "fake-gh-secret"):
+    for needle in ("ghu_", "ghr_", "fake-gh-secret", "xoxe"):
         check(f"{needle} is not in the hub log", needle not in log)
 
     print()

@@ -64,9 +64,18 @@ c.JupyterHub.services = [
             "http://127.0.0.1:8610",
             "--github-api-url",
             "http://127.0.0.1:8610/api",
+            "--slack-client-id",
+            "fake-slack-client",
+            "--slack-team-id",
+            "TFAKE",
+            "--slack-url",
+            "http://127.0.0.1:8620",
+            "--slack-api-url",
+            "http://127.0.0.1:8620/api",
             "--debug",
         ],
-        # The client secret is only ever in the router's environment.
+        # The client secret is only ever in the router's environment. Slack gets none:
+        # it is a public client (PKCE) and the router refreshes without a secret.
         "environment": {"N2SNASSISTANT_GITHUB_CLIENT_SECRET": "fake-gh-secret"},
         "oauth_redirect_uri": "http://127.0.0.1:8700/_assistant/oauth_callback",
         "oauth_no_confirm": True,
