@@ -45,6 +45,16 @@ def _is_jupyter_cookie(name: str) -> bool:
     return name == "_xsrf" or name.startswith(("jupyterhub-", "jupyter-", "__Host-jupyterhub"))
 
 
+def backend_origin(headers, path: str, address: str, port: int) -> None:
+    """OpenCode hands out a terminal's WebSocket ticket only when the Origin of
+    the request is its own Host (or loopback). Behind the router both name the
+    Hub, so Origin and Host are set to the sandbox's address for that one
+    request; the same-origin check has already been made on the way in."""
+    if path.endswith("/connect-token") and "Origin" in headers:
+        headers["Origin"] = f"http://{address}:{port}"
+        headers["Host"] = f"{address}:{port}"
+
+
 def free_port(address: str, port_range: str) -> int:
     """A port of `port_range` (LO-HI) that is free on `address` right now; the
     launcher checks again and refuses to start if it has been taken in between.
@@ -159,6 +169,7 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
                 headers["Cookie"] = "; ".join(kept)
             else:
                 del headers["Cookie"]
+        backend_origin(headers, self.request.path, self.address, self.port)
         return headers
 
     def get_request_headers_override(self):
