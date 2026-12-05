@@ -167,8 +167,9 @@ class AuthTest(Api):
                 "ok": True,
                 "user": "fake.user",
                 "user_id": "U1",
-                "team": None if CONFIG["org"] else "fake-team",
-                "team_id": None if CONFIG["org"] else TEAM_ID,
+                # As Slack answers an org-wide token on dev: the organization's name and ID.
+                "team": "fake-org" if CONFIG["org"] else "fake-team",
+                "team_id": CONFIG["enterprise"] if CONFIG["org"] else TEAM_ID,
                 "enterprise_id": CONFIG["enterprise"],
                 "is_enterprise_install": CONFIG["org"],
             }

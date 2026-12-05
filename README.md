@@ -247,10 +247,11 @@ organization whose tokens are accepted) on the router and
 router refuses, and revokes, a token for a single workspace or for another
 organization (`wrong_organization`: the page says to choose "An organization"),
 and one that does not expire. Slack takes the code exchange without the app's client
-secret for a PKCE app, but only promises the same for a refresh with a desktop
-redirect, and this one is a web redirect. So the router uses
-`N2SNASSISTANT_SLACK_CLIENT_SECRET` when it is set, and without it names the
-problem (`client_secret_needed`) if Slack asks.
+secret (PKCE), but refuses a refresh without it for this web redirect (checked on
+2026-12-05: `client_secret_needed`), so the router needs
+`N2SNASSISTANT_SLACK_CLIENT_SECRET`. Without it connecting works, and Renew now
+and every later refresh fail with `client_secret_needed`, which the page names.
+The secret stays on the router, as GitHub's does.
 
 ## Configuration
 
