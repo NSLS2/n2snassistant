@@ -314,6 +314,7 @@ class Status(Base):
                 out["signin_required"] = bool(status.get("signin_required"))
                 out["account"] = status.get("account")
                 out["tokens"] = status.get("tokens")
+                out["project_dir"] = status.get("project_dir")
             except HubError as e:
                 out["server_error"] = e.message
         self.write_json(out)

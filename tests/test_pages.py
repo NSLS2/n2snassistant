@@ -48,3 +48,11 @@ def test_a_connection_panel_has_one_button_per_action():
         "Renew now" in connected and "Disconnect" in connected and "Connect GitHub" not in connected
     )
     assert "Connect GitHub" in ConnectionsPage.section(PROVIDERS["github"], {})
+
+
+def test_the_landing_page_shows_the_project_directory_and_why_a_setting_was_refused():
+    ok = {"project_dir": {"path": "~/Projects", "note": ""}}
+    assert "<th>Project directory</th><td>~/Projects</td>" in landing_user("j", "running", ok, {})
+    bad = {"project_dir": {"path": "~/assistant", "note": "cwd ~/.ssh was refused: <x>"}}
+    html = landing_user("j", "running", bad, {})
+    assert "~/assistant<br><small>cwd ~/.ssh was refused: &lt;x&gt;</small>" in html

@@ -320,6 +320,17 @@ def main() -> int:
     # 7b. The server's job ends (here: stopped through the Hub API) and the
     # router starts a new one. The new server knows nothing of the sign-in,
     # so the router must ask again instead of trusting its cache.
+    st = s.get(ROUTER + "/_assistant/status", headers={"Sec-Fetch-Mode": "cors"}).json()
+    check(
+        "the project directory is the site default, with no setting file",
+        st.get("project_dir") == {"path": "~/assistant", "note": ""},
+        st.get("project_dir"),
+    )
+    # The user's own setting file, read when the next server starts.
+    home = RUN / "home" / USER
+    (home / "Projects").mkdir(parents=True, exist_ok=True)
+    (home / ".config").mkdir(parents=True, exist_ok=True)
+    (home / ".config" / "n2snassistant.json").write_text('{"cwd": "~/Projects"}')
     hub_xsrf = [c.value for c in s.cookies if c.name == "_xsrf" and c.path == "/hub/"][-1]
     r = s.delete(
         HUB + f"/hub/api/users/{USER}/servers/oc",
@@ -359,6 +370,19 @@ def main() -> int:
     )
     r = s.get(r.headers["Location"], allow_redirects=True)
     check("... which completes silently", "fake opencode web ui" in r.text, r.text[:120])
+    st = s.get(ROUTER + "/_assistant/status", headers={"Sec-Fetch-Mode": "cors"}).json()
+    check(
+        "the new server starts in the directory of the user's setting file",
+        st.get("project_dir") == {"path": "~/Projects", "note": ""},
+        st.get("project_dir"),
+    )
+    r = s.get(ROUTER + "/api/env", headers=api).json()
+    check("... and the launcher ran there", r.get("cwd", "").endswith(f"/home/{USER}/Projects"), r)
+    r = s.get(ROUTER + "/", allow_redirects=False)
+    check(
+        "... which the landing page shows",
+        "<th>Project directory</th><td>~/Projects</td>" in r.text,
+    )
 
     # 7c. GitHub: an opt-in page, the browser's way to GitHub and back, and tokens
     # that live only in the holder (the router adds the client secret).

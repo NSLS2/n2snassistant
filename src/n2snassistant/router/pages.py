@@ -107,6 +107,12 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
                     else "Not signed in yet; it asks when you open the assistant",
                 )
             )
+    project = status.get("project_dir")
+    if project:
+        shown = xhtml_escape(project["path"])
+        if project.get("note"):
+            shown += f"<br><small>{xhtml_escape(project['note'])}</small>"
+        rows.append(("Project directory", shown))
     table = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
     buttons = button("Open the assistant", "/_assistant/open", "reversed")
     if providers:

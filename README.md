@@ -219,6 +219,24 @@ class names of the BNL web template: `button` (`reversed`, `alt2`), `boxed`
 from Tornado (403, 404, 500) is shown in the same template. `dev/e2e_page/` has
 a minimal template and static directory for the end-to-end run.
 
+## The user's settings file
+
+`~/.config/n2snassistant.json` is read once when the user's server starts (by
+the extension, outside the sandbox). Unknown keys are ignored.
+
+```json
+{"cwd": "~/Projects"}
+```
+
+`cwd` is the directory the sandbox starts in and mounts read-write; the site's
+`opencode_cwd` (`~/assistant`) is the default. It must be an existing directory
+inside the user's home (symlinks resolved), not the home itself and not inside a
+dot-directory (`~/.ssh`, `~/.config`, ...). A missing file, bad JSON or a
+refused `cwd` keeps the default, and the landing page says why ("Project
+directory" row, from `project_dir` in `/assistant/status`). A change applies at
+the next start of the server (stop and start it from JupyterHub). If the
+directory is inside a git repository, the launcher mounts the whole repository.
+
 ## Connections: GitHub, Slack and Microsoft 365 (optional)
 
 A user can connect GitHub, Slack and Microsoft 365 at `/_assistant/connections`,

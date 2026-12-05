@@ -41,6 +41,7 @@ from .auth import (
 )
 from .holder_client import TokenHolderClient
 from .opencode import OpenCodeProxyHandler
+from .settings import choose_cwd
 
 
 class AssistantServerExtension(ExtensionApp):
@@ -176,6 +177,7 @@ class AssistantServerExtension(ExtensionApp):
         "~/assistant",
         help="Project directory the sandbox starts in (bound read-write).",
     ).tag(config=True)
+    cwd_note = Unicode("", help="Why the user's cwd setting was not used (set at start).")
     opencode_port = Int(0, help="Fixed port for the web server; 0 picks one from the range.").tag(
         config=True
     )
@@ -215,7 +217,9 @@ class AssistantServerExtension(ExtensionApp):
                 "required when client_id is set"
             )
         self.creds_dir = self._expand(self.creds_dir) if self.creds_dir else ""
-        self.opencode_cwd = self._expand(self.opencode_cwd)
+        self.opencode_cwd, self.cwd_note = choose_cwd(self._expand(self.opencode_cwd))
+        if self.cwd_note:
+            self.log.warning("n2snassistant: %s; using %s", self.cwd_note, self.opencode_cwd)
         launcher_env = os.environ.get("N2SNASSISTANT_LAUNCHER")
         if launcher_env:
             self.launcher = shlex.split(launcher_env)

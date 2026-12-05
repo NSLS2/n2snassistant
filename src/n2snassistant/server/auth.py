@@ -23,6 +23,7 @@ the status then carries a `connections` section, one entry per provider:
 from __future__ import annotations
 
 import json
+import os
 
 from jupyter_server.base.handlers import APIHandler
 from tornado import web
@@ -112,6 +113,12 @@ class StatusHandler(_AssistantAPI):
             "address": self.opencode_state.get("address"),
         }
         reply["signin_required"] = self.assistant.require_signin
+        cwd = self.assistant.opencode_cwd
+        home = os.path.expanduser("~")
+        reply["project_dir"] = {
+            "path": "~" + cwd[len(home) :] if cwd.startswith(home + "/") else cwd,
+            "note": self.assistant.cwd_note,
+        }
         self.finish(json.dumps(reply))
 
 
