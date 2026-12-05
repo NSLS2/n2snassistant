@@ -53,6 +53,7 @@ from .github_handlers import (
 )
 from .handlers import EntraCallback, Health, Logout, Main, OAuthCallback, ServiceWorker, Status
 from .hub import HubClient
+from .icons import ICON_ROUTES
 
 
 @dataclass
@@ -217,6 +218,7 @@ def make_app(args: argparse.Namespace) -> web.Application:
             (r"/_assistant/github/refresh", GitHubRefresh),
             (r"/_assistant/github/revoke", GitHubRevoke),
             (r"/sw.js", ServiceWorker),
+            *ICON_ROUTES,
             (r"/(.*)", Main),
         ],
         hub_auth=hub_auth,

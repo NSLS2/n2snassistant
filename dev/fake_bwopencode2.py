@@ -73,6 +73,14 @@ class ServiceWorker(web.RequestHandler):
         self.write("// fake opencode service worker\n")
 
 
+class Icons(web.RequestHandler):
+    """OpenCode's own icons and manifest; the router must answer these itself."""
+
+    def get(self, *args):
+        self.set_header("Content-Type", "text/plain")
+        self.write("fake opencode icon\n")
+
+
 class Api(web.RequestHandler):
     def prepare(self):
         if not authorized(self):
@@ -143,6 +151,9 @@ def main() -> int:
             (r"/global/health", Health),
             (r"/_assets/app.js", Asset),
             (r"/sw.js", ServiceWorker),
+            (r"/icons/prod/(.*)", Icons),
+            (r"/favicon.ico", Icons),
+            (r"/site.webmanifest", Icons),
             (r"/api/info", Info),
             (r"/api/env", Env),
             (r"/api/echo", Echo),

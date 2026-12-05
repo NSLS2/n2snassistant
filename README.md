@@ -176,6 +176,29 @@ sequenceDiagram
   `/_assistant/callback` (Entra), `/_assistant/status`, `/_assistant/logout`,
   `/_assistant/health`.
 
+## Icons
+
+The router answers OpenCode's own icon and manifest paths itself, so the tab,
+a bookmark and an installed web app show the NSLS-II Assistant instead of
+OpenCode: `/favicon.ico`, `/icons/prod/{favicon.ico, favicon-96x96.png,
+favicon.svg, apple-touch-icon.png, web-app-manifest-192x192.png,
+web-app-manifest-512x512.png}` and `/site.webmanifest`. They need no sign-in
+(browsers often fetch icons without cookies) and are cached for a day. The
+router's own pages link the same icons. The page title is still OpenCode's.
+
+The icon is the NSLS-II turtle with a `>_` mark in its ring, in BNL teal
+(`#105C78`), made with the `prompt` mark of the `nsls2-artwork` skill. The
+files are in `src/n2snassistant/router/static/`; `assets/` holds the 1024 and
+512 px icon for the Slack app and the GitHub App.
+
+```bash
+AW=<nsls2-artwork skill>/scripts/artwork
+$AW icon --mark prompt --name nsls2-assistant --out assets
+$AW favicon --name favicon --colour teal --mark prompt --out /tmp/favicons
+```
+
+Artwork courtesy of Brookhaven National Laboratory.
+
 ## GitHub (optional)
 
 A user can connect GitHub at `/_assistant/github`, which puts a read-only

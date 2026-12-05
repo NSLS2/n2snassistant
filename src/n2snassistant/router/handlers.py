@@ -462,6 +462,9 @@ class Main(Base, websocket.WebSocketHandler):
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>{title}</title>
+<link rel="icon" href="/icons/prod/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/icons/prod/favicon-96x96.png">
+<link rel="apple-touch-icon" href="/icons/prod/apple-touch-icon.png">
 <style>
 body {{ font-family: system-ui, sans-serif; max-width: 40em; margin: 4em auto;
        padding: 0 1em; color: #222; }}

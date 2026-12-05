@@ -173,6 +173,37 @@ def main() -> int:
             and r.headers.get("Cache-Control") == "no-store",
             (r.status_code, r.headers.get("Cache-Control"), r.text[:60]),
         )
+    # OpenCode's icons and manifest are replaced by the router's own, with no sign-in.
+    static = pathlib.Path("src/n2snassistant/router/static")
+    icons = {
+        "/favicon.ico": "favicon.ico",
+        "/icons/prod/favicon.ico": "favicon.ico",
+        "/icons/prod/favicon-96x96.png": "favicon-96x96.png",
+        "/icons/prod/favicon.svg": "favicon.svg",
+        "/icons/prod/apple-touch-icon.png": "apple-touch-icon.png",
+        "/icons/prod/web-app-manifest-192x192.png": "web-app-manifest-192x192.png",
+        "/icons/prod/web-app-manifest-512x512.png": "web-app-manifest-512x512.png",
+        "/site.webmanifest": "site.webmanifest",
+    }
+    for who, client in (("signed in", s), ("signed out", requests)):
+        bad = []
+        for path, name in icons.items():
+            r = client.get(ROUTER + path, timeout=10)
+            if (
+                r.status_code != 200
+                or r.content != (static / name).read_bytes()
+                or b"fake opencode" in r.content
+                or "max-age" not in r.headers.get("Cache-Control", "")
+            ):
+                bad.append((path, r.status_code))
+        check(f"icons and manifest are the router's own ({who})", not bad, bad)
+    manifest = requests.get(ROUTER + "/site.webmanifest", timeout=10)
+    check(
+        "manifest names the assistant",
+        manifest.headers["Content-Type"].startswith("application/manifest+json")
+        and manifest.json()["name"] == "NSLS-II Assistant",
+        manifest.text[:80],
+    )
     # Unauthenticated API request: 403, never forwarded.
     r = requests.get(ROUTER + "/api/info", headers=api, timeout=10)
     check("no cookie -> 403", r.status_code == 403, r.status_code)
@@ -363,6 +394,7 @@ def main() -> int:
     # 8. Logout clears the router cookies; the next visit goes back to the Hub.
     r = s.get(ROUTER + "/_assistant/logout")
     check("logout page", "Signed out" in r.text, r.status_code)
+    check("router pages carry the icon", 'rel="icon"' in r.text and "apple-touch-icon" in r.text)
     check(
         "logout also revokes the github token and empties its file",
         gh_file.read_text() == "" and len(gh_state()["revoked"]) == 2,
