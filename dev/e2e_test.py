@@ -5,6 +5,7 @@ pieces). Exit status 0 when every step passes."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import pathlib
 import sys
@@ -19,6 +20,7 @@ ROUTER = "http://127.0.0.1:8700"
 HUB = "http://127.0.0.1:18000"
 GITHUB = "http://127.0.0.1:8610"
 SLACK = "http://127.0.0.1:8620"
+ENTRA = "http://127.0.0.1:8600"
 PAGE = "/_assistant/connections"
 RUN = pathlib.Path("dev/.run/e2e")
 USER = "jdoe"
@@ -49,6 +51,20 @@ def gh_state() -> dict:
 
 def slack_state() -> dict:
     return requests.get(SLACK + "/_test/state", timeout=5).json()
+
+
+def entra_state() -> dict:
+    return requests.get(ENTRA + "/_test/state", timeout=5).json()
+
+
+def graph_fake(**changes):
+    """Change what the fake Entra puts in the Microsoft 365 tokens; no arguments resets it."""
+    requests.post(ENTRA + "/_test/graph", json=changes, timeout=5)
+
+
+def claims_of(token: str) -> dict:
+    payload = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
 
 
 def hub_login(session, url, user):
@@ -524,13 +540,111 @@ def main() -> int:
         "fake.user in fake-org" in r.text and slack_file.read_text().startswith("xoxe.xoxp-"),
     )
 
+    # 7e. Microsoft 365 on the same page: a direct Entra public client (no secret, no broker).
+    m365_file = RUN / "creds" / USER / "m365" / "token"
+    m365_connect = ROUTER + "/_assistant/m365/connect"
+    m365_callback = ROUTER + "/_assistant/m365/callback"
+    r = s.get(ROUTER + PAGE)
+    check("the page offers to connect Microsoft 365 too", "Connect Microsoft 365" in r.text)
+    check("m365 token file starts empty", m365_file.read_text() == "", m365_file.read_text()[:20])
+    r = s.post(
+        m365_connect, headers={**form, "Sec-Fetch-Site": "cross-site"}, allow_redirects=False
+    )
+    check("cross-site m365 connect refused", r.status_code == 403, r.status_code)
+    r = s.post(m365_connect, headers=form, allow_redirects=False)
+    loc = r.headers.get("Location", "")
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)
+    scopes = (q.get("scope") or [""])[0].split()
+    check(
+        "m365 connect goes to Entra for read-only Graph scopes, with pkce and the login hint",
+        r.status_code == 302
+        and loc.startswith(ENTRA + "/tenant/oauth2/v2.0/authorize")
+        and q.get("client_id") == ["fake-m365-client"]
+        and q.get("code_challenge_method") == ["S256"]
+        and q.get("redirect_uri") == [m365_callback]
+        and q.get("login_hint") == ["jdoe@example.org"]
+        and "client_secret" not in q
+        and {"Mail.Read", "Calendars.Read", "offline_access"} <= set(scopes)
+        and not any(x.endswith(("Write", "ReadWrite", ".Send")) for x in scopes),
+        loc,
+    )
+    # Someone else signed in at Entra than the Hub user: nothing is kept.
+    graph_fake(user="jroe@example.org")
+    r = s.get(loc, allow_redirects=True)
+    check(
+        "m365 token of another account refused with a hint, nothing written",
+        r.status_code == 400 and "wrong_account" in r.text and m365_file.read_text() == "",
+        f"{r.status_code} {r.text[:160]}",
+    )
+    # A token with a scope that was not asked for: nothing is kept.
+    graph_fake(scp="Mail.Read Mail.ReadWrite openid")
+    r = s.post(m365_connect, headers=form, allow_redirects=False)
+    r = s.get(r.headers["Location"], allow_redirects=True)
+    check(
+        "m365 token with a write scope refused, nothing written",
+        r.status_code == 400 and "unexpected_token" in r.text and m365_file.read_text() == "",
+        f"{r.status_code} {r.text[:160]}",
+    )
+    graph_fake()
+    r = s.post(m365_connect, headers=form, allow_redirects=False)
+    r = s.get(r.headers["Location"], allow_redirects=True)
+    check(
+        "m365 connected page",
+        r.url == ROUTER + PAGE and "jdoe@example.org" in r.text,
+        f"{r.url} {r.text[:200]}",
+    )
+    m365_token = m365_file.read_text()
+    claims = claims_of(m365_token)
+    check(
+        "m365 token file holds a Graph token for the client, private",
+        claims["aud"] == "https://graph.microsoft.com"
+        and claims["appid"] == "fake-m365-client"
+        and "Mail.ReadWrite" not in claims["scp"]
+        and (m365_file.stat().st_mode & 0o777) == 0o600,
+        claims,
+    )
+    before = entra_state()["graph_refreshes"]
+    r = s.post(ROUTER + "/_assistant/m365/renew", headers=form, allow_redirects=True)
+    check(
+        "renew now gets a new m365 token from Entra",
+        entra_state()["graph_refreshes"] == before + 1
+        and m365_file.read_text() != m365_token
+        and "jdoe@example.org" in r.text,
+        f"{entra_state()} {r.text[:120]}",
+    )
+    for op in ("exchange", "refresh", "revoke"):
+        r = requests.post(
+            ROUTER + f"/_assistant/m365/{op}",
+            json={},
+            headers={"Authorization": "token x"},
+            timeout=10,
+        )
+        check(f"m365 has no broker {op} endpoint", r.status_code == 404, r.status_code)
+    r = s.post(ROUTER + "/_assistant/m365/disconnect", headers=form, allow_redirects=True)
+    check(
+        "m365 disconnect empties the file; github and slack stay connected",
+        m365_file.read_text() == ""
+        and "Connect Microsoft 365" in r.text
+        and gh_file.read_text().startswith("ghu_")
+        and slack_file.read_text().startswith("xoxe.xoxp-"),
+        r.text[:120],
+    )
+    r = s.post(m365_connect, headers=form, allow_redirects=False)
+    r = s.get(r.headers["Location"], allow_redirects=True)
+    check(
+        "m365 connect again",
+        "jdoe@example.org" in r.text and m365_file.read_text().count(".") == 2,
+        r.text[:120],
+    )
+
     # 8. Logout clears the router cookies; the next visit goes back to the Hub.
     r = s.get(ROUTER + "/_assistant/logout")
     check("logout page", "Signed out" in r.text, r.status_code)
     check("router pages carry the icon", 'rel="icon"' in r.text and "apple-touch-icon" in r.text)
     check(
-        "logout also revokes the github and slack tokens and empties their files",
-        gh_file.read_text() == ""
+        "logout also revokes the github and slack tokens and empties their files, m365 too",
+        m365_file.read_text() == ""
+        and gh_file.read_text() == ""
         and len(gh_state()["revoked"]) == 2
         and slack_file.read_text() == ""
         and len(slack_state()["revoked"]) == 2,

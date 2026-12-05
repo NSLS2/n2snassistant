@@ -195,15 +195,15 @@ the GitHub App.
 
 Artwork courtesy of Brookhaven National Laboratory.
 
-## Connections: GitHub and Slack (optional)
+## Connections: GitHub, Slack and Microsoft 365 (optional)
 
-A user can connect GitHub and Slack at `/_assistant/connections`, one section
-each (Connect, Renew now, Disconnect). The token goes to
-`creds/github/token` or `creds/slack/token` next to the others, so `gh`, the
-`github-pat` skill and the `slack-read` skill work inside OpenCode. Both
-connections are opt-in, independent of each other and of the Entra sign-in, and
-read only. Each uses an OAuth app's user token; the apps' secrets must not be in
-a user's job, so:
+A user can connect GitHub, Slack and Microsoft 365 at `/_assistant/connections`,
+one section each (Connect, Renew now, Disconnect). The token goes to
+`creds/github/token`, `creds/slack/token` or `creds/m365/token` next to the
+others, so `gh`, the `github-pat` skill, the `slack-read` skill and the
+`m365-read` skill work inside OpenCode. The connections are opt-in, independent
+of each other and of the Entra sign-in, and read only. GitHub and Slack use an
+OAuth app's user token; the apps' secrets must not be in a user's job, so:
 
 - The **token holder** keeps the PKCE verifier and the tokens, as for Entra.
   The Jupyter server sees only the code and the login name.
@@ -252,6 +252,25 @@ secret (PKCE), but refuses a refresh without it for this web redirect (checked o
 `N2SNASSISTANT_SLACK_CLIENT_SECRET`. Without it connecting works, and Renew now
 and every later refresh fail with `client_secret_needed`, which the page names.
 The secret stays on the router, as GitHub's does.
+
+**Microsoft 365.** Mail and calendar, read only. It needs no secret, so the
+router is not involved beyond the page and the callback: it is another Entra
+**public client** (a different app from the sign-in, so the sign-in's refresh
+token cannot get a mail token), and the token holder redeems the code and
+refreshes at the Entra token endpoint itself. The delegated Graph scopes
+(`m365_scopes`, default `User.Read`, `Mail.Read`, `Calendars.Read`,
+`Calendars.Read.Shared`) are consented for all users on the Entra app, and
+assignment to the app decides who may connect. Set `--m365` on the router
+(no ID or secret) and `AssistantServerExtension.m365_client_id` on the server,
+and register `<public url>/_assistant/m365/callback` as a public client redirect
+URI. The holder keeps a token only if the tenant is the sign-in's, the audience
+is Microsoft Graph, the client is the app, the scopes are only those asked for
+(a write scope or an application role is refused: `unexpected_token`) and the
+person is the Hub user (`wrong_account`; the browser also gets `login_hint`).
+It checks the same on every refresh and disconnects if a token no longer
+qualifies. Entra has no call to revoke one access token: Disconnect, sign-out
+and the end of the job drop the refresh token and empty the file, but a token
+that was already issued is valid until it expires (60 to 90 minutes).
 
 ## Configuration
 

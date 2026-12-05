@@ -21,3 +21,10 @@ def test_an_unknown_error_shows_its_code_without_a_hint():
 
 def test_an_answer_that_is_not_json_is_shown_as_it_is():
     assert failure("502: bad gateway <x>") == "<p><code>502: bad gateway &lt;x&gt;</code></p>"
+
+
+def test_a_token_for_another_account_says_what_to_do():
+    page = failure(
+        json.dumps({"ok": False, "error": "wrong_account", "detail": "signed in as 'x'"})
+    )
+    assert HINTS["wrong_account"] in page and "your own account" in page

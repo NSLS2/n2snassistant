@@ -1,4 +1,4 @@
-"""The opt-in connections (GitHub, Slack): what every provider shares. A
+"""The opt-in connections (GitHub, Slack, Microsoft 365): what every provider shares. A
 provider holds its OAuth app's client ID, and its client secret when the
 provider needs one (GitHub always does; Slack only if it refuses a refresh
 without one). The secret is read from an environment variable by the router
@@ -22,6 +22,8 @@ class Provider:
     name = ""
     title = ""
     description = ""
+    brokered = True
+    login_hint = False
 
     def __init__(self, validate_cert: bool = True):
         self.validate_cert = validate_cert
@@ -59,3 +61,18 @@ class Provider:
 
     async def revoke(self, access_token: str) -> None:
         raise NotImplementedError
+
+
+class EntraConnection:
+    """A connection that the token holder completes with Entra itself (a public
+    client, no secret): the router only shows it on the page, sends the browser
+    to Entra with the person's login hint and takes it back. It has no broker
+    endpoints."""
+
+    brokered = False
+    login_hint = True
+
+    def __init__(self, name: str, title: str, description: str):
+        self.name = name
+        self.title = title
+        self.description = description

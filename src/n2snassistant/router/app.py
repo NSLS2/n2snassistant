@@ -52,6 +52,7 @@ from .connection_handlers import (
     Renew,
     Revoke,
 )
+from .connections import EntraConnection
 from .github import GitHubApp
 from .handlers import EntraCallback, Health, Logout, Main, OAuthCallback, ServiceWorker, Status
 from .hub import HubClient
@@ -146,6 +147,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--slack-url", default=_env("SLACK_URL", "https://slack.com"))
     p.add_argument("--slack-api-url", default=_env("SLACK_API_URL", "https://slack.com/api"))
+    p.add_argument(
+        "--m365",
+        action="store_true",
+        default=_env("M365", "0") == "1",
+        help="offer the opt-in Microsoft 365 connection (mail and calendar, read only). The "
+        "user's token holder completes it with Entra itself, so the router needs no client "
+        "ID or secret for it",
+    )
     p.add_argument("--ssl-cert", default=_env("SSL_CERT"))
     p.add_argument("--ssl-key", default=_env("SSL_KEY"))
     p.add_argument(
@@ -230,6 +239,14 @@ def make_app(args: argparse.Namespace) -> web.Application:
             validate_cert=options.validate_cert,
         )
 
+    if args.m365:
+        connections["m365"] = EntraConnection(
+            "m365",
+            "Microsoft 365",
+            "Read-only access to your own mail and calendar, and the calendars shared with "
+            "you, through the NSLS-II Assistant Microsoft 365 app.",
+        )
+
     hub = HubClient(
         options.hub_api_url,
         options.proxy_url,
@@ -245,13 +262,13 @@ def make_app(args: argparse.Namespace) -> web.Application:
             (r"/_assistant/logout", Logout),
             (r"/_assistant/connections", ConnectionsPage),
             (r"/_assistant/github", OldGitHubPage),
-            (r"/_assistant/([a-z]+)/connect", Connect),
-            (r"/_assistant/([a-z]+)/callback", Callback),
-            (r"/_assistant/([a-z]+)/renew", Renew),
-            (r"/_assistant/([a-z]+)/disconnect", Disconnect),
-            (r"/_assistant/([a-z]+)/exchange", Exchange),
-            (r"/_assistant/([a-z]+)/refresh", Refresh),
-            (r"/_assistant/([a-z]+)/revoke", Revoke),
+            (r"/_assistant/([a-z0-9]+)/connect", Connect),
+            (r"/_assistant/([a-z0-9]+)/callback", Callback),
+            (r"/_assistant/([a-z0-9]+)/renew", Renew),
+            (r"/_assistant/([a-z0-9]+)/disconnect", Disconnect),
+            (r"/_assistant/([a-z0-9]+)/exchange", Exchange),
+            (r"/_assistant/([a-z0-9]+)/refresh", Refresh),
+            (r"/_assistant/([a-z0-9]+)/revoke", Revoke),
             (r"/sw.js", ServiceWorker),
             *ICON_ROUTES,
             (r"/(.*)", Main),

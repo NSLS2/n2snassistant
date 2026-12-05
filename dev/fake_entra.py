@@ -10,7 +10,13 @@ holder and the router use.
                                            refresh_token with rotation
 
 The signed-in user is FAKE_ENTRA_USER (default jdoe@example.org). Tokens are
-unsigned JWTs whose `aud` is the requested api:// resource.
+unsigned JWTs whose `aud` is the requested api:// resource. A request for plain
+Microsoft Graph scopes (Mail.Read, ...) gets a Graph token for the Microsoft 365
+client, as Entra gives one: tenant, `appid`, `upn`, the delegated `scp`. The
+harness changes it through the test endpoint:
+
+    POST /_test/graph   {"user": ..., "scp": ..., "roles": [...]}   (empty body resets)
+    GET  /_test/state   {"graph_codes": n, "graph_refreshes": n}
 """
 
 from __future__ import annotations
@@ -31,6 +37,10 @@ from tornado import web
 USER = os.environ.get("FAKE_ENTRA_USER", "jdoe@example.org")
 CODES: dict[str, dict] = {}
 REFRESH: dict[str, dict] = {}
+# What the harness changed about the Graph tokens, and how many were made.
+GRAPH: dict = {}
+COUNTS = {"graph_codes": 0, "graph_refreshes": 0}
+OIDC = {"openid", "profile", "offline_access"}
 
 
 def b64(d: bytes) -> str:
@@ -81,9 +91,11 @@ class Token(web.RequestHandler):
     def tokens(self, scope: str, client_id: str, with_id: bool) -> dict:
         api = [s for s in scope.split() if s.startswith("api://")]
         aud = api[0].rsplit("/", 1)[0] if api else "none"
+        graph_scopes = [s for s in scope.split() if not api and s not in OIDC]
+        user = GRAPH.get("user", USER) if graph_scopes else USER
         now = int(time.time())
         rt = "rt-" + secrets.token_urlsafe(16)
-        REFRESH[rt] = {"client_id": client_id, "user": USER}
+        REFRESH[rt] = {"client_id": client_id, "user": user}
         out = {
             "token_type": "Bearer",
             "scope": scope,
@@ -102,13 +114,30 @@ class Token(web.RequestHandler):
             ),
             "refresh_token": rt,
         }
+        if graph_scopes:
+            out["access_token"] = jwt(
+                {
+                    "aud": "https://graph.microsoft.com",
+                    "iss": "fake-entra",
+                    "iat": now,
+                    "exp": now + 3600,
+                    "scp": GRAPH.get(
+                        "scp", " ".join([*graph_scopes, "openid", "profile", "email"])
+                    ),
+                    "upn": user,
+                    "tid": "tenant",
+                    "oid": "oid-" + user,
+                    "appid": client_id,
+                    **({"roles": GRAPH["roles"]} if GRAPH.get("roles") else {}),
+                }
+            )
         if with_id:
             out["id_token"] = jwt(
                 {
                     "aud": client_id,
-                    "preferred_username": USER,
+                    "preferred_username": user,
                     "name": "J. Doe",
-                    "oid": "oid-" + USER,
+                    "oid": "oid-" + user,
                     "tid": "tenant",
                     "iat": now,
                     "exp": now + 3600,
@@ -130,13 +159,28 @@ class Token(web.RequestHandler):
                 expected = b64(hashlib.sha256(g("code_verifier", "").encode()).digest())
                 if expected != entry["challenge"]:
                     return self.fail("invalid_grant", "AADSTS501481: code_verifier mismatch")
-            return self.write(self.tokens(g("scope", entry["scope"]), client_id, with_id=True))
+            scope = g("scope", entry["scope"])
+            if "Mail.Read" in scope:
+                COUNTS["graph_codes"] += 1
+            return self.write(self.tokens(scope, client_id, with_id=True))
         if grant == "refresh_token":
             entry = REFRESH.pop(g("refresh_token", ""), None)
             if entry is None:
                 return self.fail("invalid_grant", "AADSTS700082: refresh token expired or revoked")
+            if "Mail.Read" in g("scope", ""):
+                COUNTS["graph_refreshes"] += 1
             return self.write(self.tokens(g("scope", ""), client_id, with_id=False))
         return self.fail("unsupported_grant_type", grant)
+
+
+class TestControl(web.RequestHandler):
+    def get(self):
+        self.write(COUNTS)
+
+    def post(self):
+        GRAPH.clear()
+        GRAPH.update(json.loads(self.request.body or b"{}"))
+        self.write({"ok": True})
 
 
 def main() -> int:
@@ -147,6 +191,7 @@ def main() -> int:
         [
             (r"/([^/]+)/oauth2/v2.0/authorize", Authorize),
             (r"/([^/]+)/oauth2/v2.0/token", Token),
+            (r"/_test/(?:state|graph)", TestControl),
         ]
     )
     app.listen(args.port, address="127.0.0.1")

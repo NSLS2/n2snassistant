@@ -15,7 +15,7 @@ own Hub token; they are plain JSON APIs, never shown to a browser directly.
     POST /assistant/connections/<provider>/refresh  -> {"ok": true} (renew now) | {"ok": false, ...}
     POST /assistant/connections/<provider>/logout   -> {"ok": true}
 
-The connection endpoints exist for the providers that are configured (github, slack);
+The connection endpoints exist for the providers that are configured (github, slack, m365);
 the status then carries a `connections` section, one entry per provider:
 {"connected", "login", "expires_at", "error"}.
 """
@@ -50,6 +50,12 @@ class _AssistantAPI(APIHandler):
             raise web.HTTPError(400, "body must be a JSON object")
         return data
 
+    def current_user_name(self) -> str:
+        user = self.current_user
+        if isinstance(user, dict):
+            return user.get("name", "")
+        return getattr(user, "username", "") or getattr(user, "name", "")
+
     async def holder_call(self, op: str, **fields) -> dict:
         if self.holder is None:
             raise web.HTTPError(404, "the sign-in is not enabled on this server")
@@ -70,12 +76,6 @@ class AuthStartHandler(_AssistantAPI):
             raise web.HTTPError(403, "no authenticated user")
         reply = await self.holder_call("begin", expected_user=user)
         self.finish(json.dumps(reply))
-
-    def current_user_name(self) -> str:
-        user = self.current_user
-        if isinstance(user, dict):
-            return user.get("name", "")
-        return getattr(user, "username", "") or getattr(user, "name", "")
 
 
 class AuthFinishHandler(_AssistantAPI):
@@ -121,6 +121,9 @@ class ConnectionHandler(_AssistantAPI):
     @web.authenticated
     async def post(self, provider, action):
         fields = {}
+        if action == "start":
+            # Who the Hub says this is, so a direct (Entra) connection can refuse another account.
+            fields = {"expected_user": self.current_user_name()}
         if action == "finish":
             data = self.body()
             code, state = data.get("code"), data.get("state")

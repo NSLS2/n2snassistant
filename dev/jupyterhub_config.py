@@ -72,6 +72,7 @@ c.JupyterHub.services = [
             "http://127.0.0.1:8620",
             "--slack-api-url",
             "http://127.0.0.1:8620/api",
+            "--m365",
             "--debug",
         ],
         # The client secret is only ever in the router's environment. Slack gets none:

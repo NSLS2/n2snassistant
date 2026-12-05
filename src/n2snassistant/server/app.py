@@ -139,6 +139,20 @@ class AssistantServerExtension(ExtensionApp):
         help="The user scopes requested at the Slack sign-in: read only, no direct messages "
         "(the same list as the Slack app's manifest).",
     ).tag(config=True)
+    # -- Microsoft 365 --------------------------------------------------------
+    m365_client_id = Unicode(
+        "",
+        help="Client ID of the public Entra app behind the opt-in Microsoft 365 connection "
+        "(mail and calendar, read only; no secret, so the router is not involved). It is a "
+        "different app from client_id, so the sign-in refresh token cannot get a mail token. "
+        "Empty disables it. The token file is <creds_dir>/m365/token.",
+    ).tag(config=True)
+    m365_scopes = List(
+        Unicode(),
+        default_value=["User.Read", "Mail.Read", "Calendars.Read", "Calendars.Read.Shared"],
+        help="The delegated Microsoft Graph scopes requested, and the only ones a token may "
+        "carry (read only; the same list as the Entra app's permissions).",
+    ).tag(config=True)
     # -- token files ----------------------------------------------------------
     creds_dir = Unicode(
         "",
@@ -181,6 +195,10 @@ class AssistantServerExtension(ExtensionApp):
     def _default_require_signin(self):
         return bool(self.client_id)
 
+    @property
+    def _connections_on(self) -> bool:
+        return bool(self.github_client_id or self.slack_client_id or self.m365_client_id)
+
     def _expand(self, value: str) -> str:
         return os.path.expanduser(
             value.format(
@@ -220,9 +238,10 @@ class AssistantServerExtension(ExtensionApp):
                 )
                 break
         self.holder = None
-        if (self.github_client_id or self.slack_client_id) and not self.client_id:
+        if self._connections_on and not self.client_id:
             raise ValueError(
-                "AssistantServerExtension: github_client_id and slack_client_id need client_id"
+                "AssistantServerExtension: github_client_id, slack_client_id and "
+                "m365_client_id need client_id"
             )
         if self.client_id:
             settings = {
@@ -255,6 +274,13 @@ class AssistantServerExtension(ExtensionApp):
                         **({"team": self.slack_org_id} if self.slack_org_id else {}),
                     },
                 }
+            if self.m365_client_id:
+                providers["m365"] = {
+                    "kind": "entra",
+                    "client_id": self.m365_client_id,
+                    "redirect_uri": router + "/m365/callback",
+                    "scope": " ".join(self.m365_scopes),
+                }
             if providers:
                 settings["connections"] = {
                     "broker_url": router,
@@ -283,7 +309,7 @@ class AssistantServerExtension(ExtensionApp):
                 ("/assistant/auth/finish", AuthFinishHandler, api),
                 ("/assistant/auth/logout", AuthLogoutHandler, api),
                 (
-                    r"/assistant/connections/([a-z]+)/(start|finish|refresh|logout)",
+                    r"/assistant/connections/([a-z0-9]+)/(start|finish|refresh|logout)",
                     ConnectionHandler,
                     api,
                 ),
@@ -293,7 +319,7 @@ class AssistantServerExtension(ExtensionApp):
 
     async def stop_extension(self):
         if self.holder is not None:
-            if (self.github_client_id or self.slack_client_id) and self.holder.alive:
+            if self._connections_on and self.holder.alive:
                 # Revoke the connections' tokens with the job (best effort).
                 try:
                     await asyncio.wait_for(self.holder.call("logout"), 25)

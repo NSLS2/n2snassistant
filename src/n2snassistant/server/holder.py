@@ -24,7 +24,8 @@ descriptor. Messages are JSON objects, one per line, request then reply:
     {"op": "status"}                              -> {"signed_in": bool, "account": ..., ...}
     {"op": "refresh"}                             -> {"ok": true, "tokens": {...}}
     {"op": "logout"}                              -> {"ok": true}
-    {"op": "connect_begin", "provider": "github"} -> {"authorize_url": ..., "state": ...}
+    {"op": "connect_begin", "provider": "github", "expected_user": "jdoe"}
+                                                  -> {"authorize_url": ..., "state": ...}
     {"op": "connect_finish", "provider": ..., "code": ..., "state": ...}
                                                   -> {"ok": true, "login": ...} or {"ok": false}
     {"op": "connect_refresh", "provider": ...}    -> {"ok": true} (renew now) or {"ok": false}
@@ -47,6 +48,15 @@ of this server. The only address it contacts for a provider is the router's.
 The Jupyter server sees the code and the login name, never a token. A
 provider's refresh token is used once (it is replaced by every refresh), so a
 refresh is never repeated within one attempt.
+
+A connection of kind "entra" (Microsoft 365) needs no secret: it is another
+Entra public client, so this process redeems the code and refreshes at the same
+token endpoint as for the sign-in, with that client's ID, and never asks the
+router. Nothing is kept unless the token is what was asked for: the tenant, the
+audience (Microsoft Graph), the client, only the delegated scopes configured
+(no application role) and the same person as the Hub user. Entra has no call
+that revokes one access token, so a disconnect drops the refresh token and
+empties the file, and a token already issued stays valid until it expires.
 """
 
 from __future__ import annotations
@@ -77,6 +87,11 @@ ENTRA_TIMEOUT = 15.0
 CONNECTION_TIMEOUT = 30.0
 # A refresh answered with one of these is final: connecting again is the only way.
 DEAD_REFRESH = {"bad_refresh_token", "invalid_refresh_token", "token_revoked"}
+# The same for a direct Entra connection, and for a token that is no longer what was agreed.
+DEAD_DIRECT = {"invalid_grant", "interaction_required", "unexpected_token", "wrong_account"}
+GRAPH_AUDIENCES = ("https://graph.microsoft.com", "00000003-0000-0000-c000-000000000000")
+# Scopes Entra adds to every Graph token next to the ones that were asked for.
+OIDC_IN_TOKEN = {"openid", "profile", "email"}
 
 
 def harden_process() -> None:
@@ -259,10 +274,14 @@ class Connection:
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
-        self.pending: dict[str, tuple[str, float]] = {}  # state -> (verifier, started_at)
+        self.direct = cfg.get("kind") == "entra"
+        # state -> (verifier, started_at, expected_user)
+        self.pending: dict[str, tuple[str, float, str]] = {}
         self.refresh: str | None = None
         self.access: str | None = None
         self.login: str | None = None
+        self.oid: str | None = None
+        self.entra: EntraClient | None = None
         self.expires_at = 0.0
         self.error: dict | None = None
 
@@ -338,6 +357,7 @@ class Holder:
         self.min_ttl = 30 * 60
         self.refresh_interval = 15 * 60
         self.verify_claim = "preferred_username"
+        self.tenant_id = ""
         # pending sign-in: state -> (verifier, expected_user, started_at)
         self._pending: dict[str, tuple[str, str, float]] = {}
         self._refresh_token: str | None = None
@@ -427,6 +447,10 @@ class Holder:
         self.verify_claim = str(req.get("verify_claim", self.verify_claim))
         if providers:
             self.conns = {name: Connection(dict(cfg)) for name, cfg in providers.items()}
+            self.tenant_id = authority.rstrip("/").rsplit("/", 1)[-1]
+            for conn in self.conns.values():
+                if conn.direct:
+                    conn.entra = self._entra_factory(authority, conn.cfg["client_id"])
             self.broker = self._broker_factory(connections["broker_url"], connections["hub_token"])
         self.configured = True
         return {"ok": True}
@@ -518,7 +542,7 @@ class Holder:
         state = _b64url(secrets.token_bytes(24))
         now = self._now()
         conn.pending = {s: p for s, p in conn.pending.items() if now - p[1] < PENDING_MAX_AGE}
-        conn.pending[state] = (verifier, now)
+        conn.pending[state] = (verifier, now, str(req.get("expected_user", "")))
         query = {
             "client_id": conn.cfg["client_id"],
             "redirect_uri": conn.cfg["redirect_uri"],
@@ -527,7 +551,14 @@ class Holder:
             "code_challenge_method": "S256",
             **conn.cfg.get("query", {}),
         }
-        url = conn.cfg["authorize_url"] + "?" + urllib.parse.urlencode(query)
+        if conn.direct:
+            query["response_type"] = "code"
+            query["response_mode"] = "query"
+            query["scope"] = " ".join((*OIDC_SCOPES, conn.cfg["scope"]))
+            authorize_url = conn.entra.authorize_endpoint
+        else:
+            authorize_url = conn.cfg["authorize_url"]
+        url = authorize_url + "?" + urllib.parse.urlencode(query)
         return {"authorize_url": url, "state": state}
 
     def _connect_finish(self, name: str, req: dict) -> dict:
@@ -536,12 +567,15 @@ class Holder:
         pending = conn.pending.pop(state, None) if isinstance(state, str) else None
         if pending is None:
             return {"ok": False, "error": "unknown_state"}
-        verifier, started = pending
+        verifier, started, expected_user = pending
         if self._now() - started > PENDING_MAX_AGE:
             return {"ok": False, "error": "expired_state"}
         try:
-            out = self.broker.exchange(name, str(req.get("code", "")), verifier)
-        except BrokerError as e:
+            if conn.direct:
+                out = self._redeem_direct(conn, str(req.get("code", "")), verifier, expected_user)
+            else:
+                out = self.broker.exchange(name, str(req.get("code", "")), verifier)
+        except EntraError as e:  # a BrokerError is one too
             conn.error = {"error": e.error, "detail": e.description, "at": self._now()}
             return {"ok": False, "error": e.error, "detail": e.description}
         self._store_connection(name, out)
@@ -570,18 +604,19 @@ class Holder:
         conn.refresh = out["refresh_token"]
         conn.expires_at = self._now() + float(out.get("expires_in", 3600))
         conn.login = out.get("login") or conn.login
+        conn.oid = out.get("oid") or conn.oid
         conn.error = None
 
     def _disconnect(self, name: str) -> None:
         """Forget the tokens and empty their file. The revoke is best effort:
         the router may be unreachable (a job that is ending)."""
         conn = self.conns[name]
-        if conn.access:
+        if conn.access and not conn.direct:
             try:
                 self.broker.revoke(name, conn.access)
             except BrokerError:
                 pass
-        conn.refresh = conn.access = conn.login = None
+        conn.refresh = conn.access = conn.login = conn.oid = None
         conn.expires_at = 0.0
         self.store.clear(name)
 
@@ -592,11 +627,63 @@ class Holder:
         if not force and conn.expires_at - self._now() > self.min_ttl:
             return
         try:
-            self._store_connection(name, self.broker.refresh(name, conn.refresh))
-        except BrokerError as e:
+            if conn.direct:
+                out = self._refresh_direct(conn)
+            else:
+                out = self.broker.refresh(name, conn.refresh)
+            self._store_connection(name, out)
+        except EntraError as e:  # a BrokerError is one too
             conn.error = {"error": e.error, "detail": e.description, "at": self._now()}
-            if e.error in DEAD_REFRESH:
+            if e.error in (DEAD_DIRECT if conn.direct else DEAD_REFRESH):
                 self._disconnect(name)
+
+    def _redeem_direct(
+        self, conn: Connection, code: str, verifier: str, expected_user: str
+    ) -> dict:
+        scope = " ".join((*OIDC_SCOPES, conn.cfg["scope"]))
+        result = conn.entra.redeem_code(code, verifier, conn.cfg["redirect_uri"], scope)
+        account = self._account_from(result)
+        if not self._same_user(account, expected_user):
+            raise EntraError(
+                "wrong_account",
+                f"signed in as {account.get('username')!r}, expected {expected_user!r}",
+            )
+        out = self._checked_direct(conn, result, account.get("oid"))
+        out["login"] = account.get("username")
+        out["oid"] = account.get("oid")
+        return out
+
+    def _refresh_direct(self, conn: Connection) -> dict:
+        result = conn.entra.refresh(conn.refresh, conn.cfg["scope"] + " offline_access")
+        return self._checked_direct(conn, result, conn.oid)
+
+    def _checked_direct(self, conn: Connection, result: dict, oid: str | None) -> dict:
+        """The token set of a direct connection, only if it is what was agreed."""
+        access, refresh = result.get("access_token"), result.get("refresh_token")
+        claims = _jwt_claims(access) if isinstance(access, str) else {}
+        scopes = set(str(claims.get("scp", "")).split())
+        extra = scopes - set(conn.cfg["scope"].split()) - OIDC_IN_TOKEN
+        if not refresh or not claims:
+            problem = "no refresh token or no readable access token"
+        elif claims.get("tid") != self.tenant_id:
+            problem = "the token is for another tenant"
+        elif claims.get("aud") not in GRAPH_AUDIENCES:
+            problem = "the token is not for Microsoft Graph"
+        elif (claims.get("appid") or claims.get("azp")) != conn.cfg["client_id"]:
+            problem = "the token was issued to another app"
+        elif claims.get("roles") or claims.get("idtyp") == "app":
+            problem = "the token has application permissions"
+        elif not scopes or extra:
+            problem = f"the token has scopes that were not asked for: {sorted(extra)}"
+        elif not oid or claims.get("oid") != oid:
+            problem = "the token is for another person than the one who signed in"
+        else:
+            return {
+                "access_token": access,
+                "refresh_token": refresh,
+                "expires_in": result.get("expires_in", 3600),
+            }
+        raise EntraError("unexpected_token", problem)
 
     def _logout(self) -> None:
         self._refresh_token = None

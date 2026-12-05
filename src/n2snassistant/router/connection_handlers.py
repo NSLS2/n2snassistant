@@ -1,4 +1,4 @@
-"""The opt-in connections (GitHub, Slack) for the assistant: an opt-in page, the
+"""The opt-in connections (GitHub, Slack, Microsoft 365) for the assistant: an opt-in page, the
 browser's way to the provider and back, and the three endpoints the token
 holder in the user's job calls. The holder keeps the PKCE verifier and the
 tokens; this service only adds the provider's client secret where there is
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import time
+import urllib.parse
 
 from tornado import web
 from tornado.escape import xhtml_escape
@@ -45,7 +46,16 @@ HINTS = {
         "The router needs the Slack app's client secret: tell the administrators."
     ),
     "no_refresh_token": (
-        "The Slack app must have token rotation turned on: tell the administrators."
+        "The connection did not get a refresh token (for Slack, token rotation must be on): "
+        "tell the administrators."
+    ),
+    "wrong_account": (
+        "You signed in to Microsoft as someone other than your JupyterHub user. "
+        "Connect again and choose your own account."
+    ),
+    "unexpected_token": (
+        "Microsoft sent a token that is not the read-only token the assistant expects: "
+        "tell the administrators."
     ),
 }
 
@@ -161,7 +171,11 @@ class Connect(ConnectionBase):
             secure=self.request.protocol == "https",
             samesite="Lax",
         )
-        self.redirect(reply["authorize_url"])
+        url = reply["authorize_url"]
+        if self.provider.login_hint and self.conf.login_domain:
+            hint = {"login_hint": f"{self.user_name}@{self.conf.login_domain}"}
+            url += "&" + urllib.parse.urlencode(hint)
+        self.redirect(url)
 
 
 class Callback(ConnectionBase):
@@ -182,9 +196,11 @@ class Callback(ConnectionBase):
             return self.page("Connections", "<p>The state does not match.</p>" + again, 403)
         error = self.get_argument("error", "")
         if error:
-            return self.page(
-                "Not connected", f"<p><code>{xhtml_escape(error)}</code></p>" + again, 400
-            )
+            more = self.get_argument("error_description", "")[:300]
+            text = f"<p><code>{xhtml_escape(error)}</code></p>"
+            if more:
+                text += f"<p>{xhtml_escape(more)}</p>"
+            return self.page("Not connected", text + again, 400)
         try:
             result = await self.hub.server_api(
                 self.user_name,
@@ -242,6 +258,8 @@ class BrokerBase(web.RequestHandler):
         if not providers or self.path_args[0] not in providers:
             raise web.HTTPError(404, "not configured")
         self.provider = providers[self.path_args[0]]
+        if not self.provider.brokered:
+            raise web.HTTPError(404, "not configured")
         scheme, _, token = self.request.headers.get("Authorization", "").partition(" ")
         if scheme.lower() != "token" or not token:
             raise web.HTTPError(401, "a Hub token is required")
