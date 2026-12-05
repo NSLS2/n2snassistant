@@ -23,12 +23,13 @@ the status then carries a `connections` section, one entry per provider:
 from __future__ import annotations
 
 import json
-import os
 
 from jupyter_server.base.handlers import APIHandler
 from tornado import web
 
 from .holder_client import HolderError
+from .opencode import restart_in
+from .settings import read_choices, remember, shown, usable
 
 
 class _AssistantAPI(APIHandler):
@@ -113,13 +114,36 @@ class StatusHandler(_AssistantAPI):
             "address": self.opencode_state.get("address"),
         }
         reply["signin_required"] = self.assistant.require_signin
-        cwd = self.assistant.opencode_cwd
-        home = os.path.expanduser("~")
+        choices, note = read_choices()
         reply["project_dir"] = {
-            "path": "~" + cwd[len(home) :] if cwd.startswith(home + "/") else cwd,
-            "note": self.assistant.cwd_note,
+            "path": shown(self.assistant.opencode_cwd),
+            "note": note or self.assistant.cwd_note,
+            "choices": [
+                {"path": shown(c.path) if not c.refused else c.wanted, "refused": c.refused}
+                for c in choices
+            ],
         }
         self.finish(json.dumps(reply))
+
+
+class ProjectHandler(_AssistantAPI):
+    """Start the sandbox in another of the user's directories: the sandbox is
+    stopped and the next request to OpenCode starts it there."""
+
+    @web.authenticated
+    async def post(self):
+        wanted = self.body().get("path")
+        choices, _ = read_choices()
+        match = next((c for c in usable(choices) if shown(c.path) == wanted), None)
+        if match is None:
+            raise web.HTTPError(400, "not one of your directories")
+        if match.path != self.assistant.opencode_cwd:
+            await restart_in(self.opencode_state, self.assistant, match.path)
+            try:
+                remember(match.path)
+            except OSError as e:
+                self.log.warning("n2snassistant: cannot remember the directory: %s", e)
+        self.finish(json.dumps({"path": wanted}))
 
 
 class ConnectionHandler(_AssistantAPI):

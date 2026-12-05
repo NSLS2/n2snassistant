@@ -20,6 +20,7 @@ SQLite database with a terminal session on another host.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import random
 import secrets
@@ -63,6 +64,20 @@ def free_port(address: str, port_range: str) -> int:
         finally:
             s.close()
     raise web.HTTPError(503, f"no free port in {port_range} on {address}")
+
+
+async def restart_in(state: dict, config, path: str) -> None:
+    """Stop the sandbox (if there is one) and make the next request start a new
+    one, with a new password and port, in `path`."""
+    async with state.setdefault("proc_lock", asyncio.Lock()):
+        config.opencode_cwd = path
+        proc = state.pop("proc", None)
+        if proc is not None and hasattr(proc, "kill"):
+            await proc.kill()
+        if "password" in state:
+            state["password"] = secrets.token_hex(24)
+            if not config.opencode_port:
+                state["port"] = free_port(state["address"], config.opencode_port_range)
 
 
 class OpenCodeProxyHandler(SuperviseAndProxyHandler):

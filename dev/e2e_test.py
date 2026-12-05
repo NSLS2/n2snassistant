@@ -323,14 +323,18 @@ def main() -> int:
     st = s.get(ROUTER + "/_assistant/status", headers={"Sec-Fetch-Mode": "cors"}).json()
     check(
         "the project directory is the site default, with no setting file",
-        st.get("project_dir") == {"path": "~/assistant", "note": ""},
+        st.get("project_dir") == {"path": "~/assistant", "note": "", "choices": []},
         st.get("project_dir"),
     )
     # The user's own setting file, read when the next server starts.
     home = RUN / "home" / USER
     (home / "Projects").mkdir(parents=True, exist_ok=True)
+    (home / "assistant").mkdir(parents=True, exist_ok=True)
+    (home / ".ssh").mkdir(parents=True, exist_ok=True)
     (home / ".config").mkdir(parents=True, exist_ok=True)
-    (home / ".config" / "n2snassistant.json").write_text('{"cwd": "~/Projects"}')
+    (home / ".config" / "n2snassistant.json").write_text(
+        '{"dirs": ["~/Projects", "~/assistant", "~/.ssh", "~/nowhere"]}'
+    )
     hub_xsrf = [c.value for c in s.cookies if c.name == "_xsrf" and c.path == "/hub/"][-1]
     r = s.delete(
         HUB + f"/hub/api/users/{USER}/servers/oc",
@@ -372,16 +376,60 @@ def main() -> int:
     check("... which completes silently", "fake opencode web ui" in r.text, r.text[:120])
     st = s.get(ROUTER + "/_assistant/status", headers={"Sec-Fetch-Mode": "cors"}).json()
     check(
-        "the new server starts in the directory of the user's setting file",
-        st.get("project_dir") == {"path": "~/Projects", "note": ""},
+        "the new server starts in the first directory of the user's setting file",
+        st.get("project_dir", {}).get("path") == "~/Projects"
+        and [(c["path"], c["refused"]) for c in st["project_dir"]["choices"]]
+        == [
+            ("~/Projects", ""),
+            ("~/assistant", ""),
+            ("~/.ssh", "inside a dot-directory"),
+            ("~/nowhere", "not an existing directory"),
+        ],
         st.get("project_dir"),
     )
     r = s.get(ROUTER + "/api/env", headers=api).json()
     check("... and the launcher ran there", r.get("cwd", "").endswith(f"/home/{USER}/Projects"), r)
     r = s.get(ROUTER + "/", allow_redirects=False)
     check(
-        "... which the landing page shows",
-        "<th>Project directory</th><td>~/Projects</td>" in r.text,
+        "... and the landing page offers the choice, the refused ones listed",
+        '<select name="path">' in r.text
+        and "<option selected>~/Projects</option>" in r.text
+        and "<option>~/assistant</option>" in r.text
+        and "~/.ssh was refused: inside a dot-directory" in r.text,
+        r.text[-1500:],
+    )
+    post = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "same-origin", "Accept": "text/html"}
+    r = s.post(ROUTER + "/_assistant/project", data={"path": "~/.ssh"}, headers=post)
+    check("a refused directory cannot be chosen", r.status_code == 400, r.status_code)
+    r = s.post(ROUTER + "/_assistant/project", data={"path": "/etc"}, headers=post)
+    check("a directory that is not in the list cannot be chosen", r.status_code == 400)
+    r = s.post(
+        ROUTER + "/_assistant/project",
+        data={"path": "~/assistant"},
+        headers={**post, "Sec-Fetch-Site": "cross-site"},
+    )
+    check("a cross-site switch is refused", r.status_code == 403, r.status_code)
+    r = s.post(ROUTER + "/_assistant/project", data={"path": "~/assistant"}, headers=post)
+    check(
+        "switching to another listed directory goes back to the landing page",
+        r.url == ROUTER + "/",
+        r.url,
+    )
+    st = s.get(ROUTER + "/_assistant/status", headers={"Sec-Fetch-Mode": "cors"}).json()
+    check(
+        "... and the status shows it", st["project_dir"]["path"] == "~/assistant", st["project_dir"]
+    )
+    r = s.get(ROUTER + "/api/env", headers=api, timeout=60).json()
+    check(
+        "... and the next request starts the sandbox there",
+        r.get("cwd", "").endswith(f"/home/{USER}/assistant"),
+        r,
+    )
+    check(
+        "... and it is remembered in the state file",
+        json.loads((home / ".local" / "state" / "n2snassistant.json").read_text())["cwd"].endswith(
+            f"/home/{USER}/assistant"
+        ),
     )
 
     # 7c. GitHub: an opt-in page, the browser's way to GitHub and back, and tokens

@@ -62,6 +62,7 @@ from .handlers import (
     Main,
     OAuthCallback,
     Open,
+    Project,
     ServiceWorker,
     Status,
 )
@@ -290,6 +291,7 @@ def make_app(args: argparse.Namespace) -> web.Application:
             (r"/_assistant/health", Health),
             *static,
             (r"/_assistant/open", Open),
+            (r"/_assistant/project", Project),
             (r"/_assistant/hub", HubHome),
             (r"/_assistant/oauth_callback", OAuthCallback),
             (r"/_assistant/callback", EntraCallback),

@@ -221,21 +221,34 @@ a minimal template and static directory for the end-to-end run.
 
 ## The user's settings file
 
-`~/.config/n2snassistant.json` is read once when the user's server starts (by
-the extension, outside the sandbox). Unknown keys are ignored.
+`~/.config/n2snassistant.json` lists the directories the sandbox may start in.
+It is read by the extension, outside the sandbox, when the user's server starts
+and again whenever the landing page needs the choices. Unknown keys are ignored.
 
 ```json
-{"cwd": "~/Projects"}
+{"dirs": ["~/Projects", "~/assistant"]}
 ```
 
-`cwd` is the directory the sandbox starts in and mounts read-write; the site's
-`opencode_cwd` (`~/assistant`) is the default. It must be an existing directory
-inside the user's home (symlinks resolved), not the home itself and not inside a
-dot-directory (`~/.ssh`, `~/.config`, ...). A missing file, bad JSON or a
-refused `cwd` keeps the default, and the landing page says why ("Project
-directory" row, from `project_dir` in `/assistant/status`). A change applies at
-the next start of the server (stop and start it from JupyterHub). If the
-directory is inside a git repository, the launcher mounts the whole repository.
+Each entry must be an existing directory inside the user's home (symlinks
+resolved), not the home itself and not inside a dot-directory (`~/.ssh`,
+`~/.config`, ...). A refused entry stays on the landing page with its reason.
+`cwd` (one directory) is the same as a one-entry `dirs`. The first usable entry
+is where a new server starts; with no usable entry the site's `opencode_cwd`
+(`~/assistant`) is used, and a broken file is reported on the landing page.
+
+With more than one directory the landing page's "Project directory" row is a
+drop-down and a **Switch** button. Switching posts to `/_assistant/project`
+(same-origin only), which the router forwards to the user's server at
+`/assistant/project`: the server accepts only a directory that is in the
+current, checked list, stops the sandbox, and the next request to OpenCode
+starts it there (a few seconds; the Jupyter job is not restarted). Anything
+OpenCode was running stops with it. If the directory is inside a git
+repository, the launcher mounts the whole repository.
+
+The last choice is remembered in `$XDG_STATE_HOME/n2snassistant.json` (default
+`~/.local/state`), and a new server starts there while that directory is still
+listed and usable. It is written only by the extension, never into the user's
+settings file.
 
 ## Connections: GitHub, Slack and Microsoft 365 (optional)
 

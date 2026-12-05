@@ -50,9 +50,41 @@ def test_a_connection_panel_has_one_button_per_action():
     assert "Connect GitHub" in ConnectionsPage.section(PROVIDERS["github"], {})
 
 
-def test_the_landing_page_shows_the_project_directory_and_why_a_setting_was_refused():
-    ok = {"project_dir": {"path": "~/Projects", "note": ""}}
-    assert "<th>Project directory</th><td>~/Projects</td>" in landing_user("j", "running", ok, {})
-    bad = {"project_dir": {"path": "~/assistant", "note": "cwd ~/.ssh was refused: <x>"}}
-    html = landing_user("j", "running", bad, {})
-    assert "~/assistant<br><small>cwd ~/.ssh was refused: &lt;x&gt;</small>" in html
+def row(project):
+    return landing_user("j", "running", {"project_dir": project}, {})
+
+
+def test_one_directory_is_plain_text_and_a_refused_note_is_shown():
+    html = row({"path": "~/assistant", "note": "", "choices": []})
+    assert "<th>Project directory</th><td>~/assistant</td>" in html and "<select" not in html
+    bad = row(
+        {
+            "path": "~/assistant",
+            "note": "",
+            "choices": [{"path": "~/.ssh", "refused": "inside a dot-directory <x>"}],
+        }
+    )
+    assert "~/.ssh was refused: inside a dot-directory &lt;x&gt;" in bad and "<select" not in bad
+
+
+def test_several_directories_offer_a_switch_with_the_current_one_selected():
+    html = row(
+        {
+            "path": "~/Projects",
+            "note": "",
+            "choices": [
+                {"path": "~/assistant", "refused": ""},
+                {"path": "~/Projects", "refused": ""},
+            ],
+        }
+    )
+    assert 'action="/_assistant/project"' in html and 'name="path"' in html
+    assert "<option>~/assistant</option>" in html
+    assert "<option selected>~/Projects</option>" in html and "stops OpenCode" in html
+
+
+def test_a_current_directory_outside_the_list_is_offered_too():
+    html = row(
+        {"path": "~/assistant", "note": "", "choices": [{"path": "~/Projects", "refused": ""}]}
+    )
+    assert "<option selected>~/assistant</option>" in html and "<option>~/Projects</option>" in html

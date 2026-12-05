@@ -94,6 +94,32 @@ def landing_public(providers: dict) -> str:
     )
 
 
+def project_row(project: dict) -> str:
+    current = project["path"]
+    choices = project.get("choices") or []
+    usable = [c["path"] for c in choices if not c["refused"]]
+    offered = usable if current in usable else [current, *usable]
+    notes = "".join(
+        f"<br><small>{xhtml_escape(text)}</small>"
+        for text in [
+            project.get("note"),
+            *(f"{c['path']} was refused: {c['refused']}" for c in choices if c["refused"]),
+        ]
+        if text
+    )
+    if len(offered) < 2:
+        return xhtml_escape(current) + notes
+    options = "".join(
+        f"<option{' selected' if p == current else ''}>{xhtml_escape(p)}</option>" for p in offered
+    )
+    return (
+        '<form method="post" action="/_assistant/project">'
+        f'<select name="path">{options}</select> '
+        '<button class="button">Switch</button></form>'
+        f"<br><small>Switching stops OpenCode, and anything it is running.</small>{notes}"
+    )
+
+
 def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
     rows = [("Server", STATE_TEXT.get(state, "Starting"))]
     if state == "running":
@@ -109,10 +135,7 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
             )
     project = status.get("project_dir")
     if project:
-        shown = xhtml_escape(project["path"])
-        if project.get("note"):
-            shown += f"<br><small>{xhtml_escape(project['note'])}</small>"
-        rows.append(("Project directory", shown))
+        rows.append(("Project directory", project_row(project)))
     table = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
     buttons = button("Open the assistant", "/_assistant/open", "reversed")
     if providers:

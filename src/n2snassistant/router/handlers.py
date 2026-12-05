@@ -292,6 +292,28 @@ class Open(Base):
             self.redirect(OPEN_URL)
 
 
+class Project(Base):
+    """The landing page's choice of the directory the sandbox starts in."""
+
+    @web.authenticated
+    async def post(self):
+        try:
+            await self.hub.server_api(
+                self.user_name,
+                self.user_token,
+                "/assistant/project",
+                method="POST",
+                body={"path": self.get_argument("path", "")},
+            )
+        except HubError as e:
+            return self.page(
+                "Directory not changed",
+                f"<p>{xhtml_escape(e.message)}</p><p><a class='button' href='/'>Back</a></p>",
+                400,
+            )
+        self.redirect("/")
+
+
 class HubHome(web.RequestHandler):
     def get(self):
         self.redirect(self.settings["assistant"].hub_url + "/hub/home")
