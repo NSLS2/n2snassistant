@@ -27,9 +27,14 @@ from tornado.escape import xhtml_escape
 from tornado.log import app_log
 
 from .hub import HubError
+from .pages import landing_public, landing_user, render
 from .proxy import WebSocketRelay, proxy_http
 
 SIGNIN_COOKIE = "assistant-signin"
+# "Open the assistant" goes to the OpenCode web UI at /?assistant=open; a plain
+# page load of / is the landing page.
+OPEN_URL = "/?assistant=open"
+TRY_AGAIN = "<p><a class='button' href='/_assistant/open'>Try again</a></p>"
 # Entra errors that mean "a silent sign-in is not possible, ask the user".
 INTERACTION_ERRORS = {"login_required", "interaction_required", "consent_required"}
 
@@ -102,7 +107,20 @@ class Base(HubOAuthenticated, web.RequestHandler):
         self.set_header("Content-Type", "text/html; charset=utf-8")
         self.set_header("Cache-Control", "no-store")
         script = STARTING_SCRIPT if refresh else ""
-        self.finish(PAGE.format(title=title, body=body, script=script))
+        if status >= 400:
+            body = f'<div class="boxed warn">{body}</div>'
+        self.finish(render(self.conf.page_template, title, body, script))
+
+    def write_error(self, status_code, **kwargs):
+        exc = kwargs.get("exc_info", (None, None))[1]
+        reason = getattr(exc, "log_message", None) or self._reason
+        if getattr(exc, "args", None):
+            reason = reason % exc.args
+        self.page(
+            f"{status_code} {self._reason}",
+            f"<p>{xhtml_escape(str(reason))}</p><p><a href='/'>Back to the start page</a></p>",
+            status_code,
+        )
 
     async def start_signin(self, next_url: str, attempt: int = 1):
         """Ask the user's server for an authorize URL and send the browser there."""
@@ -138,7 +156,7 @@ class Base(HubOAuthenticated, web.RequestHandler):
         )
         self.redirect(url)
 
-    async def ensure_ready(self, path: str) -> bool:
+    async def ensure_ready(self) -> bool:
         """Server running and (when required) signed in. Returns False after
         writing a page or a redirect."""
         name, token = self.user_name, self.user_token
@@ -167,8 +185,8 @@ class Base(HubOAuthenticated, web.RequestHandler):
         if state != "running":
             self.page(
                 "Starting your assistant",
-                "<p>Your OpenCode server is starting on the cluster. "
-                "This page refreshes by itself.</p><p id='msg'></p>",
+                "<div class='boxed alt3'><p>Your OpenCode server is starting on the cluster. "
+                "This page refreshes by itself.</p><p id='msg'></p></div>",
                 200,
                 refresh=True,
             )
@@ -192,7 +210,7 @@ class Base(HubOAuthenticated, web.RequestHandler):
                     )
                     return False
                 if status.get("signin_required") and not status.get("signed_in"):
-                    next_url = self.request.uri if path else "/"
+                    next_url = self.request.uri
                     await self.start_signin(next_url)
                     return False
                 cache[cache_key] = time.monotonic() + self.conf.signin_cache_seconds
@@ -258,9 +276,25 @@ class Logout(Base):
         hub_logout = self.conf.hub_url.rstrip("/") + "/hub/logout"
         self.page(
             "Signed out",
-            "<p>Signed out of the assistant. "
-            f'<a href="{hub_logout}">Sign out of JupyterHub too</a>.</p>',
+            "<p>Signed out of the assistant.</p>"
+            f'<p><a class="button" href="{hub_logout}">Sign out of JupyterHub too</a>'
+            '<a class="button alt2" href="/">Start page</a></p>',
         )
+
+
+class Open(Base):
+    """The way into the OpenCode web UI: the server running and signed in
+    (as for any page load), then the UI."""
+
+    @web.authenticated
+    async def get(self):
+        if await self.ensure_ready():
+            self.redirect(OPEN_URL)
+
+
+class HubHome(web.RequestHandler):
+    def get(self):
+        self.redirect(self.settings["assistant"].hub_url + "/hub/home")
 
 
 class Status(Base):
@@ -296,7 +330,7 @@ class EntraCallback(Base):
         if not raw:
             return self.page(
                 "Sign-in expired",
-                "<p>The sign-in took too long. <a href='/'>Try again</a>.</p>",
+                f"<p>The sign-in took too long.</p>{TRY_AGAIN}",
                 400,
             )
         pending = json.loads(raw)
@@ -310,7 +344,7 @@ class EntraCallback(Base):
         if not state or state != pending.get("state"):
             return self.page(
                 "Sign-in mismatch",
-                "<p>The sign-in state does not match. <a href='/'>Try again</a>.</p>",
+                f"<p>The sign-in state does not match.</p>{TRY_AGAIN}",
                 403,
             )
         next_url = pending.get("next") or "/"
@@ -330,7 +364,7 @@ class EntraCallback(Base):
             return self.page(
                 "Sign-in failed",
                 f"<p>Microsoft Entra ID reported: <code>{xhtml_escape(error)}</code></p>"
-                f"<p>{xhtml_escape(description)}</p><p><a href='/'>Try again</a></p>",
+                f"<p>{xhtml_escape(description)}</p>{TRY_AGAIN}",
                 400,
             )
         code = self.get_argument("code", "")
@@ -354,7 +388,7 @@ class EntraCallback(Base):
             return self.page(
                 "Sign-in failed",
                 f"<p>Your server could not complete the sign-in: "
-                f"<code>{xhtml_escape(str(detail))}</code></p><p><a href='/'>Try again</a></p>",
+                f"<code>{xhtml_escape(str(detail))}</code></p>{TRY_AGAIN}",
                 400,
             )
         # The next page load asks the server once more and then caches under
@@ -377,12 +411,45 @@ class Main(Base, websocket.WebSocketHandler):
         parsed = urllib.parse.urlparse(origin)
         return parsed.netloc == self.request.host and parsed.scheme == self.request.protocol
 
+    def is_landing(self) -> bool:
+        return (
+            self.request.method == "GET"
+            and self.path_args[0] == ""
+            and self.is_navigation()
+            and self.get_argument("assistant", "") != "open"
+        )
+
     def prepare(self):
         if self.current_user is None:
+            if self.is_landing():
+                return self.page("NSLS-II Assistant", landing_public(self.settings["connections"]))
             if self.request.method == "GET" and self.is_navigation():
                 self.redirect(self.get_login_url())
                 return
             raise web.HTTPError(403, "not signed in to JupyterHub")
+
+    async def landing(self):
+        name, token = self.user_name, self.user_token
+        try:
+            model = await self.hub.user_model(name, token)
+            state = self.hub.server_state(model)
+            status = {}
+            if state == "running":
+                try:
+                    status = await self.hub.server_api(name, token, "/assistant/status")
+                except HubError as e:
+                    app_log.warning("status of the server of %s: %s", name, e.message)
+        except HubError as e:
+            return self.page(
+                "JupyterHub unavailable",
+                f"<p>Could not reach JupyterHub: {xhtml_escape(e.message)}</p>",
+                502,
+            )
+        self.page(
+            "NSLS-II Assistant",
+            landing_user(name, state, status, self.settings["connections"]),
+            refresh=state.startswith("pending"),
+        )
 
     async def get(self, path):
         if self.request.headers.get("Upgrade", "").lower() == "websocket":
@@ -421,8 +488,10 @@ class Main(Base, websocket.WebSocketHandler):
         return url
 
     async def http(self, path: str):
+        if self.is_landing():
+            return await self.landing()
         if self.is_navigation() and self.request.method == "GET":
-            ready = await self.ensure_ready(path)
+            ready = await self.ensure_ready()
             if not ready:
                 return
         await proxy_http(
@@ -459,19 +528,6 @@ class Main(Base, websocket.WebSocketHandler):
         if hasattr(self, "relay"):
             self.relay.close()
 
-
-PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>{title}</title>
-<link rel="icon" href="/icons/prod/favicon.ico" sizes="any">
-<link rel="icon" type="image/png" href="/icons/prod/favicon-96x96.png">
-<link rel="apple-touch-icon" href="/icons/prod/apple-touch-icon.png">
-<style>
-body {{ font-family: system-ui, sans-serif; max-width: 40em; margin: 4em auto;
-       padding: 0 1em; color: #222; }}
-code {{ background: #f3f3f3; padding: 0 .3em; }}
-</style></head>
-<body><h1>{title}</h1>{body}{script}</body></html>
-"""
 
 STARTING_SCRIPT = """
 <script>

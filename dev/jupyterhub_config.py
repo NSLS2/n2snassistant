@@ -73,6 +73,10 @@ c.JupyterHub.services = [
             "--slack-api-url",
             "http://127.0.0.1:8620/api",
             "--m365",
+            "--page-template",
+            os.path.join(os.path.dirname(__file__), "e2e_page", "template.html"),
+            "--static-dir",
+            os.path.join(os.path.dirname(__file__), "e2e_page"),
             "--debug",
         ],
         # The client secret is only ever in the router's environment. Slack gets none:

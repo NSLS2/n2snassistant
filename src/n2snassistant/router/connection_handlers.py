@@ -35,6 +35,8 @@ from .hub import HubError
 # Calls per user per minute to the endpoints that may use a client secret.
 BROKER_LIMIT = 30
 PAGE_URL = "/_assistant/connections"
+# Font Awesome brand icons, for a template that loads them.
+ICONS = {"github": "fab fa-github", "slack": "fab fa-slack", "m365": "fab fa-microsoft"}
 # What to do about an error the user can fix.
 HINTS = {
     "wrong_organization": (
@@ -93,7 +95,7 @@ class ConnectionBase(Base):
 class ConnectionsPage(ConnectionBase):
     @web.authenticated
     async def get(self):
-        if not await self.ensure_ready(PAGE_URL):
+        if not await self.ensure_ready():
             return
         try:
             status = await self.hub.server_api(self.user_name, self.user_token, "/assistant/status")
@@ -106,7 +108,13 @@ class ConnectionsPage(ConnectionBase):
             self.section(p, states.get(name) or {})
             for name, p in self.settings["connections"].items()
         ]
-        self.page("Connections", "".join(sections) + "<p><a href='/'>Back to the assistant</a></p>")
+        self.page(
+            "Connections",
+            "<p>Connect your own accounts so the assistant can read them for you. Each "
+            "connection is optional, read only, and yours alone.</p>"
+            + "".join(sections)
+            + '<p><a class="button" href="/">Back</a></p>',
+        )
 
     @staticmethod
     def section(provider, state: dict) -> str:
@@ -121,23 +129,24 @@ class ConnectionsPage(ConnectionBase):
                 )
             body = (
                 f"<p>Connected as <code>{xhtml_escape(str(state.get('login')))}</code>.{valid}</p>"
-                f"<form method='post' action='/_assistant/{name}/renew' style='display:inline'>"
-                "<button>Renew now</button></form> "
-                f"<form method='post' action='/_assistant/{name}/disconnect' "
-                "style='display:inline'>"
-                "<button>Disconnect</button></form>"
+                f'<div class="actions"><form method="post" action="/_assistant/{name}/renew">'
+                '<button class="button">Renew now</button></form>'
+                f'<form method="post" action="/_assistant/{name}/disconnect">'
+                '<button class="button alt2">Disconnect</button></form></div>'
             )
         else:
             body = (
                 f"<p>Not connected. {xhtml_escape(provider.description)}</p>"
-                f"<form method='post' action='/_assistant/{name}/connect'>"
-                f"<button>Connect {title}</button></form>"
+                f'<div class="actions"><form method="post" action="/_assistant/{name}/connect">'
+                f'<button class="button reversed">Connect {title}</button></form></div>'
             )
         if state.get("error"):
             body += (
-                f"<p>Last error: <code>{xhtml_escape(str(state['error'].get('error')))}</code></p>"
+                '<div class="boxed warn"><p>Last error: '
+                f"<code>{xhtml_escape(str(state['error'].get('error')))}</code></p></div>"
             )
-        return f"<h2>{title}</h2>{body}"
+        icon = ICONS.get(name, "")
+        return f'<div class="panel"><h3><span class="{icon}"></span> {title}</h3>{body}</div>'
 
 
 class OldGitHubPage(Base):
@@ -183,7 +192,7 @@ class Callback(ConnectionBase):
     async def get(self, name):
         raw = self.get_secure_cookie(cookie_name(name), max_age_days=1 / 24)
         self.clear_cookie(cookie_name(name))
-        again = f"<p><a href='{PAGE_URL}'>Try again</a></p>"
+        again = f"<p><a class='button' href='{PAGE_URL}'>Try again</a></p>"
         if not raw:
             return self.page("Connections", "<p>The connection took too long.</p>" + again, 400)
         pending = json.loads(raw)
@@ -229,7 +238,9 @@ class Renew(ConnectionBase):
         except HubError as e:
             app_log.warning("%s renew failed for %s: %s", name, self.user_name, e.message)
             return self.page(
-                "Not renewed", failure(e.message) + f"<p><a href='{PAGE_URL}'>Back</a></p>", 400
+                "Not renewed",
+                failure(e.message) + f"<p><a class='button' href='{PAGE_URL}'>Back</a></p>",
+                400,
             )
         self.redirect(PAGE_URL)
 

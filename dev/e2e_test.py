@@ -17,6 +17,7 @@ from tornado.httpclient import HTTPRequest
 from tornado.websocket import websocket_connect
 
 ROUTER = "http://127.0.0.1:8700"
+OPEN = ROUTER + "/?assistant=open"
 HUB = "http://127.0.0.1:18000"
 GITHUB = "http://127.0.0.1:8610"
 SLACK = "http://127.0.0.1:8620"
@@ -88,8 +89,33 @@ def main() -> int:
     s.headers["Sec-Fetch-Mode"] = "navigate"
     s.headers["Accept"] = "text/html"
 
-    # 1. First visit: the router sends the browser to the Hub to sign in.
-    r = s.get(ROUTER + "/", allow_redirects=True)
+    # 0. Not signed in: / is a public landing page in the site's template, with
+    # its files served without sign-in.
+    r = s.get(ROUTER + "/", allow_redirects=False)
+    check(
+        "signed out: public landing page in the site template",
+        r.status_code == 200
+        and "E2E site" in r.text
+        and "/_assistant/open" in r.text
+        and "GitHub" in r.text
+        and "Microsoft 365" in r.text,
+        f"{r.status_code} {r.text[:200]}",
+    )
+    r = s.get(ROUTER + "/_assistant/static/site.css", allow_redirects=False)
+    check("static file without sign-in", r.status_code == 200 and "e2e site css" in r.text)
+    r = s.get(ROUTER + "/_assistant/static/%2e%2e/health", allow_redirects=False)
+    check("static does not climb out", r.status_code in (403, 404), r.status_code)
+    r = s.get(ROUTER + "/_assistant/hub", allow_redirects=False)
+    check(
+        "hub link goes to the Hub home",
+        r.status_code == 302 and r.headers["Location"].endswith("/hub/home"),
+        r.headers.get("Location"),
+    )
+    r = s.get(ROUTER + "/", headers={"Sec-Fetch-Mode": "cors"}, allow_redirects=False)
+    check("a fetch of / is not the landing page (no sign-in: 403)", r.status_code == 403)
+
+    # 1. First visit: Open sends the browser to the Hub to sign in.
+    r = s.get(ROUTER + "/_assistant/open", allow_redirects=True)
     check("redirected to hub login", "/hub/login" in r.url, r.url)
     xsrf = [c.value for c in s.cookies if c.name == "_xsrf" and c.path == "/hub/"][-1]
     next_url = urllib.parse.parse_qs(urllib.parse.urlparse(r.url).query).get("next", [""])[0]
@@ -118,7 +144,7 @@ def main() -> int:
     check("server oc running", status.get("server") == "running", json.dumps(status))
 
     # 4. Next page load: the silent Entra sign-in, then OpenCode.
-    r = s.get(ROUTER + "/", allow_redirects=False)
+    r = s.get(ROUTER + "/_assistant/open", allow_redirects=False)
     check(
         "redirect to entra",
         r.status_code == 302 and "/oauth2/v2.0/authorize" in r.headers["Location"],
@@ -132,7 +158,7 @@ def main() -> int:
     r = s.get(loc, allow_redirects=True)
     check(
         "opencode page after sign-in",
-        "fake opencode web ui" in r.text and r.url == ROUTER + "/",
+        "fake opencode web ui" in r.text and r.url == OPEN,
         f"{r.url} {r.text[:200]}",
     )
 
@@ -251,12 +277,24 @@ def main() -> int:
     check("websocket echo", msg == "echo:ping", msg)
 
     # 7. A second page load does not sign in again (cached, and already signed in).
-    r = s.get(ROUTER + "/", allow_redirects=False)
+    r = s.get(OPEN, allow_redirects=False)
     check(
         "no second entra redirect",
         r.status_code == 200 and "fake opencode" in r.text,
         r.status_code,
     )
+    r = s.get(ROUTER + "/", allow_redirects=False)
+    check(
+        "signed in: the landing page, not OpenCode",
+        r.status_code == 200
+        and "Open the assistant" in r.text
+        and "Running" in r.text
+        and f"Signed in as {USER}@" in r.text.replace("Signed in as <", "Signed in as ")
+        and "fake opencode" not in r.text,
+        r.text[:400],
+    )
+    r = s.get(ROUTER + "/", headers={"Sec-Fetch-Mode": "cors"}, allow_redirects=False)
+    check("a fetch of / still reaches OpenCode", "fake opencode" in r.text, r.text[:100])
 
     # 7a. A frame inside OpenCode's page (Sec-Fetch-Dest: iframe) is never
     # redirected to Entra or the Hub, whatever the sign-in cache says: it is
@@ -297,6 +335,12 @@ def main() -> int:
         time.sleep(1)
     r = s.get(ROUTER + "/", allow_redirects=False)
     check(
+        "a stopped server: the landing page says so and does not start it",
+        r.status_code == 200 and "Stopped" in r.text and "Starting" not in r.text,
+        r.text[:300],
+    )
+    r = s.get(ROUTER + "/_assistant/open", allow_redirects=False)
+    check(
         "after a stop, the router starts the server again",
         r.status_code == 200 and "Starting" in r.text,
         r.status_code,
@@ -307,7 +351,7 @@ def main() -> int:
         if st.get("server") == "running":
             break
         time.sleep(1)
-    r = s.get(ROUTER + "/", allow_redirects=False)
+    r = s.get(OPEN, allow_redirects=False)
     check(
         "a new server needs a new sign-in (cache is per server)",
         r.status_code == 302 and "/oauth2/v2.0/authorize" in r.headers.get("Location", ""),
@@ -610,7 +654,7 @@ def main() -> int:
         entra_state()["graph_refreshes"] == before + 1
         and m365_file.read_text() != m365_token
         and "jdoe@example.org" in r.text,
-        f"{entra_state()} {r.text[:120]}",
+        f"{entra_state()} {r.status_code} {r.url} {r.text[-900:]}",
     )
     for op in ("exchange", "refresh", "revoke"):
         r = requests.post(
@@ -650,7 +694,7 @@ def main() -> int:
         and len(slack_state()["revoked"]) == 2,
         f"{gh_state()['revoked']} {slack_state()['revoked']}",
     )
-    r = s.get(ROUTER + "/", allow_redirects=False)
+    r = s.get(OPEN, allow_redirects=False)
     check(
         "after logout: to hub",
         r.status_code == 302 and "/hub/api/oauth2/authorize" in r.headers.get("Location", ""),

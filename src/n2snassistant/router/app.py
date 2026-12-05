@@ -54,9 +54,20 @@ from .connection_handlers import (
 )
 from .connections import EntraConnection
 from .github import GitHubApp
-from .handlers import EntraCallback, Health, Logout, Main, OAuthCallback, ServiceWorker, Status
+from .handlers import (
+    EntraCallback,
+    Health,
+    HubHome,
+    Logout,
+    Main,
+    OAuthCallback,
+    Open,
+    ServiceWorker,
+    Status,
+)
 from .hub import HubClient
 from .icons import ICON_ROUTES
+from .pages import DEFAULT_TEMPLATE, StaticFiles
 from .slack import SlackApp
 
 
@@ -72,6 +83,7 @@ class Options:
     login_domain: str = ""
     signin_cache_seconds: int = 600
     validate_cert: bool = True
+    page_template: str = DEFAULT_TEMPLATE
 
 
 def _env(name: str, default: str | None = None) -> str | None:
@@ -155,6 +167,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "user's token holder completes it with Entra itself, so the router needs no client "
         "ID or secret for it",
     )
+    p.add_argument(
+        "--page-template",
+        default=_env("PAGE_TEMPLATE"),
+        help="an HTML file for every page the router writes, with the markers %%TITLE%%, "
+        "%%BODY%% and %%SCRIPT%% (default: a plain built-in page)",
+    )
+    p.add_argument(
+        "--static-dir",
+        default=_env("STATIC_DIR"),
+        help="a directory served without sign-in at /_assistant/static/, for the files "
+        "the page template uses",
+    )
     p.add_argument("--ssl-cert", default=_env("SSL_CERT"))
     p.add_argument("--ssl-key", default=_env("SSL_KEY"))
     p.add_argument(
@@ -190,6 +214,9 @@ def make_app(args: argparse.Namespace) -> web.Application:
         login_domain=args.login_domain,
         validate_cert=not args.no_validate_cert,
     )
+    if args.page_template:
+        with open(args.page_template, encoding="utf-8") as f:
+            options.page_template = f.read()
     if args.cookie_secret_file:
         with open(args.cookie_secret_file, "rb") as f:
             cookie_secret = f.read().strip()
@@ -253,9 +280,17 @@ def make_app(args: argparse.Namespace) -> web.Application:
         options.server_name,
         validate_cert=options.validate_cert,
     )
+    static = (
+        [(r"/_assistant/static/(.*)", StaticFiles, {"path": args.static_dir})]
+        if args.static_dir
+        else []
+    )
     return web.Application(
         [
             (r"/_assistant/health", Health),
+            *static,
+            (r"/_assistant/open", Open),
+            (r"/_assistant/hub", HubHome),
             (r"/_assistant/oauth_callback", OAuthCallback),
             (r"/_assistant/callback", EntraCallback),
             (r"/_assistant/status", Status),

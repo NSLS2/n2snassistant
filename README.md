@@ -195,6 +195,30 @@ the GitHub App.
 
 Artwork courtesy of Brookhaven National Laboratory.
 
+## Pages and the landing page
+
+`/` is a landing page, not the OpenCode web UI. Signed out, it says what the
+assistant is and offers Sign in; signed in, it shows the server state, the
+Assistant sign-in and each connection, with buttons for **Open the assistant**,
+Connections, JupyterHub (`/_assistant/hub`, a redirect to `<hub url>/hub/home`)
+and Sign out. It never starts a server. **Open the assistant** is
+`/_assistant/open`: the server started and signed in as for any page load, then
+the web UI at `/?assistant=open`. Only a top-level page load of `/` without that
+query is the landing page; every other request (a `fetch` of `/`, any other
+path) reaches OpenCode as before, so a reload of OpenCode's own home page shows
+the landing page again.
+
+Every page the router writes (the landing page, connections, sign-in messages,
+errors, the waiting page) goes through one HTML template with three markers,
+`%%TITLE%%`, `%%BODY%%` and `%%SCRIPT%%`. The built-in one is plain. A site
+sets its own with `--page-template FILE` (`N2SNASSISTANT_PAGE_TEMPLATE`) and
+serves what it needs, such as CSS, fonts and logos, with `--static-dir DIR` at
+`/_assistant/static/` (no sign-in, cached for an hour). The page bodies use the
+class names of the BNL web template: `button` (`reversed`, `alt2`), `boxed`
+(`alt1`, `alt3`, `warn`), plus `panel`, `actions` and a `status` table. An error
+from Tornado (403, 404, 500) is shown in the same template. `dev/e2e_page/` has
+a minimal template and static directory for the end-to-end run.
+
 ## Connections: GitHub, Slack and Microsoft 365 (optional)
 
 A user can connect GitHub, Slack and Microsoft 365 at `/_assistant/connections`,

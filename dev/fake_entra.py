@@ -119,6 +119,7 @@ class Token(web.RequestHandler):
                 {
                     "aud": "https://graph.microsoft.com",
                     "iss": "fake-entra",
+                    "uti": secrets.token_urlsafe(8),
                     "iat": now,
                     "exp": now + 3600,
                     "scp": GRAPH.get(
