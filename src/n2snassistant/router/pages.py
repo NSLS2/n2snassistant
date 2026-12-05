@@ -127,6 +127,11 @@ table.status { border-collapse: collapse; margin-bottom: 1.5em; }
 table.status th, table.status td { border: 1px solid #c0c0c0; padding: .15em .6em;
                                    text-align: left; }
 table.status th { background: #eaeaea; }
+.project form { display: flex; gap: .6em; align-items: center; margin: .2em 0; }
+.project select { flex: 0 1 22em; min-width: 0; padding: .4em .5em; font: inherit;
+                  background: #fff; border: 1px solid #c0c0c0; }
+.project .button { margin: 0; padding: .4em 1em; }
+.project small { display: block; margin-top: .3em; color: #858889; }
 </style></head>
 <body><h1>%%TITLE%%</h1>%%BODY%%%%SCRIPT%%</body></html>
 """.replace("</style>", STARTING_CSS + "</style>")
@@ -185,7 +190,7 @@ def project_row(project: dict) -> str:
     usable = [c["path"] for c in choices if not c["refused"]]
     offered = usable if current in usable else [current, *usable]
     notes = "".join(
-        f"<br><small>{xhtml_escape(text)}</small>"
+        f"<small>{xhtml_escape(text)}</small>"
         for text in [
             project.get("note"),
             *(f"{c['path']} was refused: {c['refused']}" for c in choices if c["refused"]),
@@ -193,15 +198,15 @@ def project_row(project: dict) -> str:
         if text
     )
     if len(offered) < 2:
-        return xhtml_escape(current) + notes
+        return f'<div class="project">{xhtml_escape(current)}{notes}</div>'
     options = "".join(
         f"<option{' selected' if p == current else ''}>{xhtml_escape(p)}</option>" for p in offered
     )
     return (
-        '<form method="post" action="/_assistant/project">'
-        f'<select name="path">{options}</select> '
+        '<div class="project"><form method="post" action="/_assistant/project">'
+        f'<select name="path">{options}</select>'
         '<button class="button">Switch</button></form>'
-        f"<br><small>Switching stops OpenCode, and anything it is running.</small>{notes}"
+        f"<small>Switching stops OpenCode, and anything it is running.</small>{notes}</div>"
     )
 
 

@@ -65,7 +65,10 @@ def row(project):
 
 def test_one_directory_is_plain_text_and_a_refused_note_is_shown():
     html = row({"path": "~/assistant", "note": "", "choices": []})
-    assert "<th>Project directory</th><td>~/assistant</td>" in html and "<select" not in html
+    assert (
+        '<th>Project directory</th><td><div class="project">~/assistant</div></td>' in html
+        and "<select" not in html
+    )
     bad = row(
         {
             "path": "~/assistant",
