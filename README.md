@@ -186,16 +186,12 @@ web-app-manifest-512x512.png}` and `/site.webmanifest`. They need no sign-in
 (browsers often fetch icons without cookies) and are cached for a day. The
 router's own pages link the same icons. The page title is still OpenCode's.
 
-The icon is the NSLS-II turtle with a `>_` mark in its ring, in BNL teal
-(`#105C78`), made with the `prompt` mark of the `nsls2-artwork` skill. The
-files are in `src/n2snassistant/router/static/`; `assets/` holds the 1024 and
-512 px icon for the Slack app and the GitHub App.
-
-```bash
-AW=<nsls2-artwork skill>/scripts/artwork
-$AW icon --mark prompt --name nsls2-assistant --out assets
-$AW favicon --name favicon --colour teal --mark prompt --out /tmp/favicons
-```
+The icon is the NSLS-II turtle (from NSLS2/artwork) with a `>_` mark in its
+ring, in BNL teal (`#105C78`), drawn with the `nsls2-artwork` skill's helpers.
+The mark is not in that skill, so the files are the source of truth, and are
+kept as they are: `src/n2snassistant/router/static/` has the favicon set and
+the manifest, and `assets/` has the 1024 and 512 px icon for the Slack app and
+the GitHub App.
 
 Artwork courtesy of Brookhaven National Laboratory.
 
