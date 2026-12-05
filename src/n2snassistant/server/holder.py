@@ -137,6 +137,7 @@ class EntraClient:
             raise EntraError(
                 err.get("error", f"http_{e.code}"),
                 err.get("error_description", str(e)),
+                err.get("error_codes") or [],
             ) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
             # A proxy the node cannot reach looks like a plain timeout; name it.
@@ -168,10 +169,17 @@ class EntraClient:
 
 
 class EntraError(Exception):
-    def __init__(self, error: str, description: str = ""):
+    def __init__(self, error: str, description: str = "", error_codes: list | None = None):
         super().__init__(error)
         self.error = error
         self.description = description
+        self.error_codes = error_codes or []
+
+    @property
+    def no_role(self) -> bool:
+        """AADSTS50105: the user holds no role on this API. Entra answers it
+        with invalid_grant, but the refresh token is fine."""
+        return 50105 in self.error_codes or "AADSTS50105" in self.description
 
 
 class TokenStore:
@@ -250,6 +258,7 @@ class Holder:
         self.account: dict | None = None
         # name -> {"expires_at": float, "path": str}
         self.tokens: dict[str, dict] = {}
+        self.no_access: set[str] = set()
         self.last_error: dict | None = None
         self._next_tick = 0.0
 
@@ -385,6 +394,7 @@ class Holder:
             "signed_in": self._refresh_token is not None,
             "account": self.account,
             "tokens": self._public_tokens(),
+            "no_access": sorted(self.no_access),
             "last_error": self.last_error,
         }
 
@@ -395,6 +405,7 @@ class Holder:
         for name in self.scopes:
             self.store.clear(name)
         self.tokens = {}
+        self.no_access = set()
 
     # -- tokens -------------------------------------------------------------
 
@@ -440,7 +451,15 @@ class Holder:
             try:
                 result = self.entra.refresh(self._refresh_token, scope + " offline_access")
                 self._store_access(name, result)
+                self.no_access.discard(name)
             except EntraError as e:
+                if e.no_role:
+                    # Like n2c-token: no role on this API is not a failure; the
+                    # file stays empty and the other APIs carry on.
+                    self.no_access.add(name)
+                    self.tokens.pop(name, None)
+                    self.store.clear(name)
+                    continue
                 errors.append((name, e))
                 if e.error in ("invalid_grant", "interaction_required"):
                     # The refresh token itself is dead: a new sign-in is needed.

@@ -160,6 +160,11 @@ sequenceDiagram
   the server again for every new server start, so a new batch job always
   gets a fresh sign-in; the refresh token lives only in that job's holder
   process and is gone with it.
+- An API on which the user holds no role (Entra AADSTS50105, answered as
+  `invalid_grant`) is not a failure, as in `n2c-token`: its token file stays
+  empty, it is listed under `no_access` in `/assistant/status`, the other
+  tokens are written and the user stays signed in. A role granted later is
+  picked up by the next refresh.
 - OpenCode's conversations, projects and provider sign-ins are in its own
   database in the user's home (`opencode-web`, separate from the terminal
   database), so they survive the job and are back when the router starts the

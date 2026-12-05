@@ -32,6 +32,8 @@ class FakeEntra:
         self.fail_refresh_with = None
         # scope substring -> error: fail the refresh for that scope only
         self.fail_scope_with: dict[str, str] = {}
+        # scope substring: refuse with AADSTS50105 (no role on that API)
+        self.no_role_scopes: set[str] = set()
         self.rotate = True
         self.n = 0
 
@@ -62,6 +64,11 @@ class FakeEntra:
         for needle, error in self.fail_scope_with.items():
             if needle in scope:
                 raise EntraError(error, f"refused for {needle}")
+        for needle in self.no_role_scopes:
+            if needle in scope:
+                raise EntraError(
+                    "invalid_grant", "AADSTS50105: the user is not assigned to a role", [50105]
+                )
         api_scope = [s for s in scope.split() if s.startswith("api://")][0]
         out = {"access_token": self._access(api_scope), "expires_in": 3600}
         if self.rotate:
@@ -190,6 +197,25 @@ def test_finish_fails_when_a_scope_refuses_the_refresh_token(holder, tmp_path):
     assert status["signed_in"] is False and status["account"] is None
     # Nothing half-signed-in is left behind.
     assert (tmp_path / "creds" / "aifapim" / "token").read_text() == ""
+
+
+def test_no_role_on_an_api_is_not_a_sign_out(holder, tmp_path):
+    holder.entra.no_role_scopes = {"api://obs"}
+    begin = holder.handle({"op": "begin"})
+    reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
+    assert reply["ok"] is True
+    status = holder.handle({"op": "status"})
+    assert status["signed_in"] is True and status["last_error"] is None
+    assert status["no_access"] == ["observability"]
+    assert "observability" not in status["tokens"]
+    assert (tmp_path / "creds" / "observability" / "token").read_text() == ""
+    assert (tmp_path / "creds" / "aifapim" / "token").read_text() != ""
+    # A role granted later is picked up by the next refresh.
+    holder.entra.no_role_scopes = set()
+    holder.handle({"op": "refresh"})
+    status = holder.handle({"op": "status"})
+    assert status["no_access"] == [] and "observability" in status["tokens"]
+    assert (tmp_path / "creds" / "observability" / "token").read_text() != ""
 
 
 def test_finish_refuses_an_old_state(holder, clock):
