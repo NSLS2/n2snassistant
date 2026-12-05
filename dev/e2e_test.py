@@ -132,6 +132,14 @@ def main() -> int:
         f"{r.url} {r.status_code} {r.text[:300]!r}",
     )
     check("starting page", "Starting your assistant" in r.text, r.text[:300])
+    check(
+        "the starting page has the turtle, the sparkles and the status line",
+        'class="turtle"' in r.text
+        and 'class="spark a"' in r.text
+        and 'id="msg"' in r.text
+        and "State:" not in r.text,
+        r.text[:300],
+    )
 
     # 3. Wait for the named server.
     deadline = time.time() + 90

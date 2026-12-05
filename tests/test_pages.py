@@ -1,7 +1,16 @@
+import json
 from types import SimpleNamespace
 
 from n2snassistant.router.connection_handlers import ConnectionsPage
-from n2snassistant.router.pages import DEFAULT_TEMPLATE, landing_public, landing_user, render
+from n2snassistant.router.handlers import STARTING_SCRIPT
+from n2snassistant.router.pages import (
+    DEFAULT_TEMPLATE,
+    QUOTES,
+    STARTING_BODY,
+    landing_public,
+    landing_user,
+    render,
+)
 
 PROVIDERS = {
     "github": SimpleNamespace(name="github", title="GitHub", description="Read your repos."),
@@ -88,3 +97,23 @@ def test_a_current_directory_outside_the_list_is_offered_too():
         {"path": "~/assistant", "note": "", "choices": [{"path": "~/Projects", "refused": ""}]}
     )
     assert "<option selected>~/assistant</option>" in html and "<option>~/Projects</option>" in html
+
+
+def test_the_waiting_page_has_the_turtle_the_beam_the_sparkles_and_no_counter():
+    assert (
+        'class="turtle"' in STARTING_BODY
+        and "/icons/prod/web-app-manifest-512x512.png" in STARTING_BODY
+    )
+    assert STARTING_BODY.count("<path d=") == 16 and STARTING_BODY.count('class="spark') == 2
+    assert 'role="status"' in STARTING_BODY and 'aria-hidden="true"' in STARTING_BODY
+    assert "State:" not in STARTING_BODY and "State:" not in STARTING_SCRIPT
+
+
+def test_the_script_has_the_quotes_and_the_status_texts_and_the_built_in_page_has_the_style():
+    assert len(QUOTES) == 5 and json.dumps(QUOTES) in STARTING_SCRIPT
+    assert "%QUOTES%" not in STARTING_SCRIPT
+    assert (
+        "Waiting for a place on the cluster" in STARTING_SCRIPT
+        and "Almost ready" in STARTING_SCRIPT
+    )
+    assert "prefers-reduced-motion" in DEFAULT_TEMPLATE and "@keyframes lap" in DEFAULT_TEMPLATE

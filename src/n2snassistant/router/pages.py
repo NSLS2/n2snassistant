@@ -8,10 +8,95 @@ BNL web template (`button`, `boxed`, `sidebar`) plus `panel`, `actions` and
 
 from __future__ import annotations
 
+import math
 import re
 
 from tornado import web
 from tornado.escape import xhtml_escape
+
+# The waiting page: the assistant's icon (the NSLS-II turtle, the storage ring)
+# with a bunch going round the ring, twinkling AI sparkles inside it, a status
+# line and a quote. The geometry is measured on the 512 px icon: ring centre
+# and the middle of its band.
+CX, CY, RING = 255.0, 258.5, 141.0
+LIME, TEAL = "#B2D33B", "#105C78"
+QUOTES = [
+    "Injecting electrons into the storage ring…",
+    "Aligning the undulators of your imagination…",
+    "Asking Slurm nicely. Slurm is thinking about it.",
+    "Rehearsing apologies for future bugs…",
+    "Don't panic. It's mostly harmless.",
+]
+
+
+def _point(angle: float) -> tuple[float, float]:
+    a = math.radians(angle)
+    return CX + RING * math.sin(a), CY - RING * math.cos(a)
+
+
+def _tail() -> str:
+    """The bunch's tail: 16 arcs behind the head, fading out."""
+    arcs = []
+    for k in range(16):
+        (x1, y1), (x2, y2) = _point(-(k + 1) * 3.2), _point(-k * 3.2)
+        arcs.append(
+            f'<path d="M{x1:.1f} {y1:.1f}A{RING:.0f} {RING:.0f} 0 0 1 {x2:.1f} {y2:.1f}" '
+            f'opacity="{0.95 - k * 0.058:.2f}"/>'
+        )
+    return "".join(arcs)
+
+
+def _sparkle(x: float, y: float, r: float, name: str) -> str:
+    k = 0.13 * r
+    d = (
+        f"M{x} {y - r}Q{x + k:.1f} {y - k:.1f} {x + r} {y}Q{x + k:.1f} {y + k:.1f} {x} {y + r}"
+        f"Q{x - k:.1f} {y + k:.1f} {x - r} {y}Q{x - k:.1f} {y - k:.1f} {x} {y - r}Z"
+    )
+    return f'<path class="spark {name}" d="{d}" fill="{TEAL}"/>'
+
+
+_head_x, _head_y = _point(0)
+STARTING_BODY = (
+    '<div class="starting"><div class="turtle">'
+    '<img src="/icons/prod/web-app-manifest-512x512.png" alt="" width="512" height="512">'
+    '<svg viewBox="0 0 512 512" aria-hidden="true"><g class="orbit">'
+    f'<g fill="none" stroke="{LIME}" stroke-width="28">{_tail()}</g>'
+    f'<circle cx="{_head_x:.1f}" cy="{_head_y:.1f}" r="14" fill="{LIME}"/></g>'
+    f"{_sparkle(316, 218, 38, 'a')}{_sparkle(352, 268, 17, 'b')}"
+    '<rect class="cursor" x="251" y="297" width="102" height="36" rx="18" fill="#fff"/>'
+    "</svg></div>"
+    '<p class="status" role="status" aria-live="polite">'
+    "<strong>Your assistant is starting on the cluster.</strong><br>"
+    '<span id="msg">Waiting for a place on the cluster…</span></p>'
+    '<p class="quote" id="quote" aria-hidden="true"></p></div>'
+)
+
+STARTING_CSS = f"""
+.starting {{ max-width: 34em; margin: 0 auto 1.5em; padding: 1.5em 1em 1em; text-align: center;
+  background: #fff; border: 1px solid #ccc; }}
+.turtle {{ position: relative; width: 112px; height: 112px; margin: 0 auto 1em; }}
+.turtle img, .turtle svg {{ position: absolute; inset: 0; width: 100%; height: 100%; }}
+.orbit {{ transform-box: view-box; transform-origin: {CX}px {CY}px;
+  animation: lap 1.5s linear infinite; }}
+@keyframes lap {{ to {{ transform: rotate(360deg); }} }}
+.cursor {{ opacity: 0; animation: blink 1.2s steps(1) infinite; }}
+@keyframes blink {{ 0% {{ opacity: 0; }} 55% {{ opacity: 1; }} }}
+.spark {{ transform-box: fill-box; transform-origin: center;
+  animation: twinkle 2.4s ease-in-out infinite; }}
+.spark.b {{ animation-delay: 1.2s; }}
+@keyframes twinkle {{ 0%, 100% {{ transform: scale(.8); opacity: .65; }}
+  50% {{ transform: scale(1.08); opacity: 1; }} }}
+.starting .status {{ margin: 0 0 .8em; }}
+.quote {{ min-height: 1.6em; margin: 0; color: #858889; font-style: italic; font-size: 90%;
+  transition: opacity .6s; }}
+.quote.out {{ opacity: 0; }}
+@media (prefers-reduced-motion: reduce) {{
+  .orbit, .cursor, .spark {{ animation: none; }}
+  .turtle svg {{ animation: pulse 2.4s ease-in-out infinite; }}
+  .quote {{ transition: none; }}
+}}
+@keyframes pulse {{ 50% {{ opacity: .45; }} }}
+"""
 
 DEFAULT_TEMPLATE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>%%TITLE%%</title>
@@ -44,7 +129,7 @@ table.status th, table.status td { border: 1px solid #c0c0c0; padding: .15em .6e
 table.status th { background: #eaeaea; }
 </style></head>
 <body><h1>%%TITLE%%</h1>%%BODY%%%%SCRIPT%%</body></html>
-"""
+""".replace("</style>", STARTING_CSS + "</style>")
 
 MARKERS = re.compile(r"%%(TITLE|BODY|SCRIPT)%%")
 

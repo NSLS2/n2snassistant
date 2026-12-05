@@ -27,7 +27,7 @@ from tornado.escape import xhtml_escape
 from tornado.log import app_log
 
 from .hub import HubError
-from .pages import landing_public, landing_user, render
+from .pages import QUOTES, STARTING_BODY, landing_public, landing_user, render
 from .proxy import WebSocketRelay, proxy_http
 
 SIGNIN_COOKIE = "assistant-signin"
@@ -185,8 +185,7 @@ class Base(HubOAuthenticated, web.RequestHandler):
         if state != "running":
             self.page(
                 "Starting your assistant",
-                "<div class='boxed alt3'><p>Your OpenCode server is starting on the cluster. "
-                "This page refreshes by itself.</p><p id='msg'></p></div>",
+                STARTING_BODY,
                 200,
                 refresh=True,
             )
@@ -555,7 +554,29 @@ class Main(Base, websocket.WebSocketHandler):
 STARTING_SCRIPT = """
 <script>
 (function () {
+  var quotes = %QUOTES%;
   var started = Date.now();
+  var still = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var quote = document.getElementById('quote'), order = [], n = 0;
+  function next() {
+    if (n >= order.length) {
+      order = quotes.map(function (_, i) { return i; });
+      for (var i = order.length - 1; i > 0; i--) {
+        var j = Math.floor(Math.random() * (i + 1)), t = order[i];
+        order[i] = order[j]; order[j] = t;
+      }
+      n = 0;
+    }
+    return quotes[order[n++]];
+  }
+  if (quote) {
+    quote.textContent = next();
+    setInterval(function () {
+      quote.classList.add('out');
+      setTimeout(function () { quote.textContent = next(); quote.classList.remove('out'); },
+                 still ? 0 : 600);
+    }, still ? 12000 : 6000);
+  }
   function poll() {
     fetch('/_assistant/status', {credentials: 'same-origin'})
       .then(function (r) { return r.json(); })
@@ -565,9 +586,11 @@ STARTING_SCRIPT = """
       if (s.server === 'running' || s.server === 'stopped') { location.reload(); return; }
       var msg = document.getElementById('msg');
       if (msg) {
-        var secs = Math.round((Date.now() - started) / 1000);
-        msg.textContent = 'State: ' + s.server + ' (' + secs + ' s)' +
-          (secs > 300 ? '. This is taking longer than usual; the cluster may be busy.' : '');
+        msg.textContent = s.server === 'pending:spawn' ? 'Waiting for a place on the cluster\u2026'
+                                                       : 'Almost ready\u2026';
+        if (Date.now() - started > 300000) {
+          msg.textContent += ' This is taking longer than usual; the cluster may be busy.';
+        }
       }
       setTimeout(poll, 2000);
     }).catch(function () { setTimeout(poll, 5000); });
@@ -575,4 +598,4 @@ STARTING_SCRIPT = """
   setTimeout(poll, 2000);
 })();
 </script>
-"""
+""".replace("%QUOTES%", json.dumps(QUOTES))

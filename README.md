@@ -216,7 +216,19 @@ serves what it needs, such as CSS, fonts and logos, with `--static-dir DIR` at
 `/_assistant/static/` (no sign-in, cached for an hour). The page bodies use the
 class names of the BNL web template: `button` (`reversed`, `alt2`), `boxed`
 (`alt1`, `alt3`, `warn`), plus `panel`, `actions` and a `status` table. An error
-from Tornado (403, 404, 500) is shown in the same template. `dev/e2e_page/` has
+from Tornado (403, 404, 500) is shown in the same template.
+
+The waiting page (the server is starting) shows the assistant's icon, the NSLS-II
+turtle, with a lime bunch going round its ring, two twinkling AI sparkles and a
+blinking cursor in its `>_` mark, a status line from the Hub's state ("Waiting
+for a place on the cluster…", then "Almost ready…", and after 5 minutes a note
+that the cluster may be busy) and one of five jokes, changing every 6 seconds.
+It is a few lines of inline SVG and CSS (`STARTING_BODY` and `STARTING_CSS` in
+`router/pages.py`; the ring's geometry is measured on the 512 px icon), with no
+animation library. The built-in template carries the CSS; a site template needs
+the same rules (the NSLS-II one has them in its `assistant.css`). With "reduce
+motion" set, nothing spins: the beam pulses and the jokes change every 12
+seconds without a fade. `dev/e2e_page/` has
 a minimal template and static directory for the end-to-end run.
 
 ## The user's settings file
