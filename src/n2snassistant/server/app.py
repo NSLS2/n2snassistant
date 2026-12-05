@@ -23,14 +23,24 @@ Handlers (under the server's base_url, `/user/<name>/<server>/`):
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shlex
 import shutil
+import urllib.parse
 
 from jupyter_server.extension.application import ExtensionApp
 from traitlets import Bool, Dict, Int, List, Unicode, default
 
-from .auth import AuthFinishHandler, AuthLogoutHandler, AuthStartHandler, StatusHandler
+from .auth import (
+    AuthFinishHandler,
+    AuthLogoutHandler,
+    AuthStartHandler,
+    GitHubFinishHandler,
+    GitHubLogoutHandler,
+    GitHubStartHandler,
+    StatusHandler,
+)
 from .holder_client import TokenHolderClient
 from .opencode import OpenCodeProxyHandler
 
@@ -83,6 +93,17 @@ class AssistantServerExtension(ExtensionApp):
     )
     refresh_interval = Int(15 * 60, help="Seconds between refresh passes.").tag(config=True)
 
+    # -- GitHub ---------------------------------------------------------------
+    github_client_id = Unicode(
+        "",
+        help="Client ID of the GitHub App behind the opt-in GitHub connection (the "
+        "router holds its client secret). Empty disables it. The token file is "
+        "<creds_dir>/github/token; the router's address is taken from redirect_uri.",
+    ).tag(config=True)
+    github_url = Unicode(
+        "https://github.com",
+        help="GitHub's web address, where the browser is sent to authorize.",
+    ).tag(config=True)
     # -- token files ----------------------------------------------------------
     creds_dir = Unicode(
         "",
@@ -164,21 +185,32 @@ class AssistantServerExtension(ExtensionApp):
                 )
                 break
         self.holder = None
+        if self.github_client_id and not self.client_id:
+            raise ValueError("AssistantServerExtension: github_client_id needs client_id")
         if self.client_id:
-            self.holder = TokenHolderClient(
-                {
-                    "authority": self.authority,
-                    "client_id": self.client_id,
-                    "scopes": dict(self.scopes),
-                    "signin_api": self.signin_api,
-                    "redirect_uri": self.redirect_uri,
-                    "creds_dir": self.creds_dir,
-                    "min_ttl": self.min_ttl,
-                    "refresh_interval": self.refresh_interval,
-                    "verify_claim": self.verify_claim,
-                },
-                log=self.log,
-            )
+            settings = {
+                "authority": self.authority,
+                "client_id": self.client_id,
+                "scopes": dict(self.scopes),
+                "signin_api": self.signin_api,
+                "redirect_uri": self.redirect_uri,
+                "creds_dir": self.creds_dir,
+                "min_ttl": self.min_ttl,
+                "refresh_interval": self.refresh_interval,
+                "verify_claim": self.verify_claim,
+            }
+            if self.github_client_id:
+                parsed = urllib.parse.urlparse(self.redirect_uri)
+                router = f"{parsed.scheme}://{parsed.netloc}/_assistant/github"
+                settings["github"] = {
+                    "client_id": self.github_client_id,
+                    "authorize_url": self.github_url.rstrip("/") + "/login/oauth/authorize",
+                    "redirect_uri": router + "/callback",
+                    "broker_url": router,
+                    # The router checks it with the Hub: it names this server's user.
+                    "hub_token": os.environ["JUPYTERHUB_API_TOKEN"],
+                }
+            self.holder = TokenHolderClient(settings, log=self.log)
         self.opencode_state = {}
         self.log.info(
             "n2snassistant: creds_dir=%s cwd=%s launcher=%s signin=%s",
@@ -198,12 +230,21 @@ class AssistantServerExtension(ExtensionApp):
                 ("/assistant/auth/start", AuthStartHandler, api),
                 ("/assistant/auth/finish", AuthFinishHandler, api),
                 ("/assistant/auth/logout", AuthLogoutHandler, api),
+                ("/assistant/github/start", GitHubStartHandler, api),
+                ("/assistant/github/finish", GitHubFinishHandler, api),
+                ("/assistant/github/logout", GitHubLogoutHandler, api),
                 ("/assistant/status", StatusHandler, api),
             ]
         )
 
     async def stop_extension(self):
         if self.holder is not None:
+            if self.github_client_id and self.holder.alive:
+                # Revoke the GitHub token with the job (best effort).
+                try:
+                    await asyncio.wait_for(self.holder.call("github_logout"), 20)
+                except Exception as e:  # noqa: BLE001
+                    self.log.warning("github revoke at stop failed: %s", e)
             self.holder.stop()
         proc = self.opencode_state.get("proc")
         if proc is not None and hasattr(proc, "kill"):

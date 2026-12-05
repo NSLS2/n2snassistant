@@ -138,6 +138,68 @@ class Base(HubOAuthenticated, web.RequestHandler):
         )
         self.redirect(url)
 
+    async def ensure_ready(self, path: str) -> bool:
+        """Server running and (when required) signed in. Returns False after
+        writing a page or a redirect."""
+        name, token = self.user_name, self.user_token
+        try:
+            model = await self.hub.user_model(name, token)
+        except HubError as e:
+            self.page(
+                "JupyterHub unavailable",
+                f"<p>Could not reach JupyterHub: {xhtml_escape(e.message)}</p>",
+                502,
+            )
+            return False
+        state = self.hub.server_state(model)
+        if state == "stopped":
+            try:
+                await self.hub.start_server(name, token, self.conf.spawn_options)
+            except HubError as e:
+                self.page(
+                    "Could not start your server",
+                    f"<p>JupyterHub refused to start the <code>{self.hub.server_name}</code> "
+                    f"server: {xhtml_escape(e.message)}</p>",
+                    502,
+                )
+                return False
+            state = "pending:spawn"
+        if state != "running":
+            self.page(
+                "Starting your assistant",
+                "<p>Your OpenCode server is starting on the cluster. "
+                "This page refreshes by itself.</p><p id='msg'></p>",
+                200,
+                refresh=True,
+            )
+            return False
+        if self.conf.signin:
+            # The sign-in lives in the server's own process: a new server (a
+            # new job) starts signed out, so the cache is keyed by the
+            # server's start time as well as the user.
+            cache = self.settings["signin_cache"]
+            cache_key = (name, self.hub.server_started(model))
+            if cache.get(cache_key, 0) < time.monotonic():
+                try:
+                    status = await self.hub.server_api(name, token, "/assistant/status")
+                except HubError as e:
+                    self.page(
+                        "Server not ready",
+                        "<p>Your server is running but did not answer: "
+                        f"{xhtml_escape(e.message)}</p><p>Reload in a moment.</p>",
+                        502,
+                        refresh=True,
+                    )
+                    return False
+                if status.get("signin_required") and not status.get("signed_in"):
+                    next_url = self.request.uri if path else "/"
+                    await self.start_signin(next_url)
+                    return False
+                cache[cache_key] = time.monotonic() + self.conf.signin_cache_seconds
+        return True
+
+    # -- WebSocket ----------------------------------------------------------
+
 
 class Health(web.RequestHandler):
     def get(self):
@@ -370,68 +432,6 @@ class Main(Base, websocket.WebSocketHandler):
             validate_cert=self.conf.validate_cert,
             drop_cookies={self.hub_auth.cookie_name, SIGNIN_COOKIE, "_xsrf"},
         )
-
-    async def ensure_ready(self, path: str) -> bool:
-        """Server running and (when required) signed in. Returns False after
-        writing a page or a redirect."""
-        name, token = self.user_name, self.user_token
-        try:
-            model = await self.hub.user_model(name, token)
-        except HubError as e:
-            self.page(
-                "JupyterHub unavailable",
-                f"<p>Could not reach JupyterHub: {xhtml_escape(e.message)}</p>",
-                502,
-            )
-            return False
-        state = self.hub.server_state(model)
-        if state == "stopped":
-            try:
-                await self.hub.start_server(name, token, self.conf.spawn_options)
-            except HubError as e:
-                self.page(
-                    "Could not start your server",
-                    f"<p>JupyterHub refused to start the <code>{self.hub.server_name}</code> "
-                    f"server: {xhtml_escape(e.message)}</p>",
-                    502,
-                )
-                return False
-            state = "pending:spawn"
-        if state != "running":
-            self.page(
-                "Starting your assistant",
-                "<p>Your OpenCode server is starting on the cluster. "
-                "This page refreshes by itself.</p><p id='msg'></p>",
-                200,
-                refresh=True,
-            )
-            return False
-        if self.conf.signin:
-            # The sign-in lives in the server's own process: a new server (a
-            # new job) starts signed out, so the cache is keyed by the
-            # server's start time as well as the user.
-            cache = self.settings["signin_cache"]
-            cache_key = (name, self.hub.server_started(model))
-            if cache.get(cache_key, 0) < time.monotonic():
-                try:
-                    status = await self.hub.server_api(name, token, "/assistant/status")
-                except HubError as e:
-                    self.page(
-                        "Server not ready",
-                        "<p>Your server is running but did not answer: "
-                        f"{xhtml_escape(e.message)}</p><p>Reload in a moment.</p>",
-                        502,
-                        refresh=True,
-                    )
-                    return False
-                if status.get("signin_required") and not status.get("signed_in"):
-                    next_url = self.request.uri if path else "/"
-                    await self.start_signin(next_url)
-                    return False
-                cache[cache_key] = time.monotonic() + self.conf.signin_cache_seconds
-        return True
-
-    # -- WebSocket ----------------------------------------------------------
 
     def select_subprotocol(self, subprotocols):
         self._subprotocols = subprotocols or None

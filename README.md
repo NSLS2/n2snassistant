@@ -176,6 +176,32 @@ sequenceDiagram
   `/_assistant/callback` (Entra), `/_assistant/status`, `/_assistant/logout`,
   `/_assistant/health`.
 
+## GitHub (optional)
+
+A user can connect GitHub at `/_assistant/github`, which puts a read-only
+GitHub token in `creds/github/token` next to the others, so `gh` and the
+`github-pat` skill work inside OpenCode. It uses a GitHub App's user token.
+GitHub needs the app's client secret to redeem the code and to refresh (PKCE
+does not replace it), and that secret must not be in a user's job. So:
+
+- The **token holder** keeps the PKCE verifier and the tokens, as for Entra.
+  The Jupyter server sees only the code and the login name.
+- The **router**, on the Hub host, holds the client secret (from the
+  `N2SNASSISTANT_GITHUB_CLIENT_SECRET` environment variable, never a flag) and
+  makes the three calls that need it. The holder asks for them at
+  `/_assistant/github/exchange`, `/refresh` and `/revoke` with the Hub API token
+  of its server, which the router checks with the Hub (`GET /hub/api/user`),
+  limited to 30 calls a minute per user. A browser cookie is not accepted
+  there.
+- The connection is opt-in and independent of the Entra sign-in. The holder
+  keeps only the newest refresh token (GitHub replaces it on every refresh),
+  renews the 8 hour token when under `min_ttl` is left, and revokes it when
+  the user disconnects, signs out of the assistant or the server stops.
+- Needs a GitHub App with expiring user tokens, the router's callback URL
+  (`<public url>/_assistant/github/callback`) and read-only permissions. The
+  device flow, a webhook and a private key are not used. Set `--github-client-id`
+  on the router and `AssistantServerExtension.github_client_id` on the server.
+
 ## Configuration
 
 The router is started by the Hub (`c.JupyterHub.services`); see the docstring

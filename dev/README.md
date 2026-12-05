@@ -9,6 +9,7 @@ this package).
 | File | What |
 | --- | --- |
 | `fake_bwopencode2.py` | Stands in for `bwopencode2 --serve-headless --serve-port P --n2c-token all`: listens on the publish address, `/` and `/global/health` are open, `/api/*` need Basic auth `opencode:$BWOPENCODE2_SERVE_PASSWORD`, `/api/event` streams server-sent events, `/ws` echoes WebSocket messages, `/api/env` reports the environment it got (creds dir, token file present) |
+| `fake_github.py` | The GitHub App user-token endpoints the router uses: `authorize` (redirects straight back with a code), `access_token` (code with the PKCE check and the client secret, or a refresh token with rotation; a refusal is a 200 with an `error`, as on GitHub), `/api/user`, token revocation, and `/_test/state` for the tests. Its first access token lives 1200 s, so the holder refreshes it at once |
 | `fake_entra.py` | The two Entra v2.0 endpoints the holder uses: `authorize` (redirects straight back with a code; honours `prompt=none` when `FAKE_ENTRA_NO_SESSION=1`) and `token` (authorization code with the PKCE check, refresh token with rotation). Signed-in user: `FAKE_ENTRA_USER`, default `jdoe@bnl.gov` |
 | `smoke_server.sh` | The server extension alone: a bare `jupyter server` + the two fakes, driven with curl. About 20 checks |
 | `jupyterhub_config.py`, `e2e_server_config/` | A local JupyterHub (dummy password sign-in, single-user servers as local processes, the router as a Hub-managed service on port 8700) and the extension settings its single-user servers read |

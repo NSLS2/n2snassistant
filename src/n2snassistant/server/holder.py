@@ -24,6 +24,10 @@ descriptor. Messages are JSON objects, one per line, request then reply:
     {"op": "status"}                              -> {"signed_in": bool, "account": ..., ...}
     {"op": "refresh"}                             -> {"ok": true, "tokens": {...}}
     {"op": "logout"}                              -> {"ok": true}
+    {"op": "github_begin"}                        -> {"authorize_url": ..., "state": ...}
+    {"op": "github_finish", "code": ..., "state": ...}
+                                                  -> {"ok": true, "login": ...} or {"ok": false}
+    {"op": "github_logout"}                       -> {"ok": true}
 
 Between requests the holder refreshes tokens whose remaining life is below
 `min_ttl` seconds, every `refresh_interval` seconds, and exits when the parent
@@ -32,6 +36,13 @@ closes the socket (so nothing outlives the Jupyter server).
 Entra. Authorization code with PKCE (S256) for a public client, then refresh
 token grants for each API scope, as n2c-token does with MSAL. Only the token
 endpoint of the configured authority is ever contacted. Redirects are refused.
+
+GitHub (optional). A GitHub App's user token needs the app's client secret to
+redeem the code and to refresh, and that secret must not be in a user's job. So
+this process keeps the PKCE verifier and the tokens, as for Entra, and asks the
+router (which holds the secret) to do the three calls that need it, with the
+Hub API token of this server. The only address it contacts for GitHub is the
+router's. The Jupyter server sees the code and the login name, never a token.
 """
 
 from __future__ import annotations
@@ -58,6 +69,8 @@ PENDING_MAX_AGE = 600.0
 # One token-endpoint request. The parent's call timeout must cover
 # (number of scopes + 1) of these; see holder_client.TokenHolderClient.
 ENTRA_TIMEOUT = 15.0
+# One call to the router's GitHub endpoints (which make up to two GitHub calls).
+GITHUB_TIMEOUT = 30.0
 
 
 def harden_process() -> None:
@@ -182,6 +195,59 @@ class EntraError(Exception):
         return 50105 in self.error_codes or "AADSTS50105" in self.description
 
 
+class GitHubError(EntraError):
+    """An error from the router's GitHub endpoints (GitHub's own error names)."""
+
+
+class GitHubBroker:
+    """The router's GitHub endpoints, called with this server's Hub API token."""
+
+    def __init__(self, base_url: str, hub_token: str, timeout: float = GITHUB_TIMEOUT):
+        base_url = base_url.rstrip("/")
+        parsed = urllib.parse.urlparse(base_url)
+        loopback = parsed.hostname in ("127.0.0.1", "localhost", "::1")
+        if parsed.scheme != "https" and not (parsed.scheme == "http" and loopback):
+            raise ValueError(f"the router must be https (got {base_url!r})")
+        self.base_url = base_url
+        self._hub_token = hub_token
+        self.timeout = timeout
+        self._opener = urllib.request.build_opener(_NoRedirect)
+
+    def _post(self, op: str, body: dict) -> dict:
+        req = urllib.request.Request(  # noqa: S310 (scheme checked in __init__)
+            f"{self.base_url}/{op}",
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "Authorization": f"token {self._hub_token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                err = json.loads(e.read().decode("utf-8"))
+            except ValueError:
+                err = {}
+            raise GitHubError(
+                err.get("error", f"http_{e.code}"), err.get("detail", str(e))
+            ) from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise GitHubError("request_failed", str(e)) from None
+
+    def exchange(self, code: str, verifier: str) -> dict:
+        return self._post("exchange", {"code": code, "code_verifier": verifier})
+
+    def refresh(self, refresh_token: str) -> dict:
+        return self._post("refresh", {"refresh_token": refresh_token})
+
+    def revoke(self, access_token: str) -> dict:
+        return self._post("revoke", {"access_token": access_token})
+
+
 class TokenStore:
     """Keeps `<creds_dir>/<name>/token` for every API.
 
@@ -240,8 +306,9 @@ class Holder:
     process: `handle()` takes a request dict and returns a reply dict, and
     `tick()` does the periodic refresh."""
 
-    def __init__(self, entra_factory=EntraClient, now=time.time):
+    def __init__(self, entra_factory=EntraClient, now=time.time, github_factory=GitHubBroker):
         self._entra_factory = entra_factory
+        self._github_factory = github_factory
         self._now = now
         self.configured = False
         self.entra: EntraClient | None = None
@@ -261,6 +328,15 @@ class Holder:
         self.no_access: set[str] = set()
         self.last_error: dict | None = None
         self._next_tick = 0.0
+        # GitHub (optional): configured when `configure` carries "github".
+        self.github: GitHubBroker | None = None
+        self._gh_cfg: dict = {}
+        self._gh_pending: dict[str, tuple[str, float]] = {}  # state -> (verifier, started_at)
+        self._gh_refresh: str | None = None
+        self._gh_access: str | None = None
+        self.gh_login: str | None = None
+        self.gh_expires_at = 0.0
+        self.gh_error: dict | None = None
 
     # -- protocol -----------------------------------------------------------
 
@@ -286,7 +362,12 @@ class Holder:
                 return {"ok": True, "tokens": self._public_tokens()}
             if op == "logout":
                 self._logout()
+                self._github_disconnect()
                 return {"ok": True}
+            if op in ("github_begin", "github_finish", "github_logout"):
+                if self.github is None:
+                    return {"ok": False, "error": "github_not_configured"}
+                return getattr(self, "_" + op)(req)
             return {"ok": False, "error": "unknown_op", "detail": str(op)}
         except EntraError as e:
             self.last_error = {"error": e.error, "detail": e.description, "at": self._now()}
@@ -309,8 +390,9 @@ class Holder:
             return {"ok": False, "error": "bad_signin_api"}
         if not isinstance(req.get("redirect_uri"), str) or not req["redirect_uri"]:
             return {"ok": False, "error": "redirect_uri_required"}
+        github = req.get("github")
         try:
-            store = TokenStore(req["creds_dir"], list(scopes))
+            store = TokenStore(req["creds_dir"], [*scopes, *(["github"] if github else [])])
         except OSError as e:
             # The per-job directory the site provides is missing or not ours
             # (the prolog did not run, or the path is wrong): say so plainly,
@@ -328,6 +410,9 @@ class Holder:
         self.min_ttl = int(req.get("min_ttl", self.min_ttl))
         self.refresh_interval = int(req.get("refresh_interval", self.refresh_interval))
         self.verify_claim = str(req.get("verify_claim", self.verify_claim))
+        if github:
+            self._gh_cfg = dict(github)
+            self.github = self._github_factory(github["broker_url"], github["hub_token"])
         self.configured = True
         return {"ok": True}
 
@@ -390,13 +475,99 @@ class Holder:
         return {"ok": True, "account": self.account, "tokens": self._public_tokens()}
 
     def _status(self) -> dict:
-        return {
+        out = {
             "signed_in": self._refresh_token is not None,
             "account": self.account,
             "tokens": self._public_tokens(),
             "no_access": sorted(self.no_access),
             "last_error": self.last_error,
         }
+        if self.github is not None:
+            out["github"] = {
+                "connected": self._gh_refresh is not None,
+                "login": self.gh_login,
+                "expires_at": self.gh_expires_at if self._gh_refresh else None,
+                "error": self.gh_error,
+            }
+        return out
+
+    # -- GitHub ---------------------------------------------------------------
+
+    def _github_begin(self, req: dict) -> dict:
+        verifier = _b64url(secrets.token_bytes(64))
+        challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+        state = _b64url(secrets.token_bytes(24))
+        now = self._now()
+        self._gh_pending = {
+            s: p for s, p in self._gh_pending.items() if now - p[1] < PENDING_MAX_AGE
+        }
+        self._gh_pending[state] = (verifier, now)
+        query = {
+            "client_id": self._gh_cfg["client_id"],
+            "redirect_uri": self._gh_cfg["redirect_uri"],
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+        url = self._gh_cfg["authorize_url"] + "?" + urllib.parse.urlencode(query)
+        return {"authorize_url": url, "state": state}
+
+    def _github_finish(self, req: dict) -> dict:
+        state = req.get("state", "")
+        pending = self._gh_pending.pop(state, None) if isinstance(state, str) else None
+        if pending is None:
+            return {"ok": False, "error": "unknown_state"}
+        verifier, started = pending
+        if self._now() - started > PENDING_MAX_AGE:
+            return {"ok": False, "error": "expired_state"}
+        try:
+            out = self.github.exchange(str(req.get("code", "")), verifier)
+        except GitHubError as e:
+            self.gh_error = {"error": e.error, "detail": e.description, "at": self._now()}
+            return {"ok": False, "error": e.error, "detail": e.description}
+        self._github_store(out)
+        return {"ok": True, "login": self.gh_login}
+
+    def _github_logout(self, req: dict) -> dict:
+        self._github_disconnect()
+        return {"ok": True}
+
+    def _github_store(self, out: dict) -> None:
+        # Write the file before the old refresh token is dropped: GitHub
+        # replaces the refresh token on every refresh, and only the newest works.
+        self.store.write("github", out["access_token"])
+        self._gh_access = out["access_token"]
+        self._gh_refresh = out["refresh_token"]
+        self.gh_expires_at = self._now() + float(out.get("expires_in", 28800))
+        self.gh_login = out.get("login") or self.gh_login
+        self.gh_error = None
+
+    def _github_disconnect(self) -> None:
+        """Forget the GitHub tokens and empty their file. The revoke is best
+        effort: the router may be unreachable (a job that is ending)."""
+        if self.github is None:
+            return
+        if self._gh_access:
+            try:
+                self.github.revoke(self._gh_access)
+            except GitHubError:
+                pass
+        self._gh_refresh = self._gh_access = self.gh_login = None
+        self.gh_expires_at = 0.0
+        self.store.clear("github")
+
+    def _refresh_github(self, force: bool = False) -> None:
+        if self._gh_refresh is None:
+            return
+        if not force and self.gh_expires_at - self._now() > self.min_ttl:
+            return
+        try:
+            self._github_store(self.github.refresh(self._gh_refresh))
+        except GitHubError as e:
+            self.gh_error = {"error": e.error, "detail": e.description, "at": self._now()}
+            if e.error == "bad_refresh_token":
+                # Expired or revoked on GitHub: connecting again is the only way.
+                self._github_disconnect()
 
     def _logout(self) -> None:
         self._refresh_token = None
@@ -484,18 +655,19 @@ class Holder:
     # -- periodic -----------------------------------------------------------
 
     def seconds_to_tick(self) -> float:
-        if self._refresh_token is None:
+        if self._refresh_token is None and self._gh_refresh is None:
             return 3600.0
         return max(0.0, self._next_tick - self._now())
 
     def tick(self) -> None:
-        if self._refresh_token is None:
+        if self._refresh_token is None and self._gh_refresh is None:
             return
         if self._now() >= self._next_tick:
             try:
                 self._refresh_all(force=False)
             except EntraError as e:
                 self.last_error = {"error": e.error, "detail": e.description, "at": self._now()}
+            self._refresh_github()
             self._next_tick = self._now() + self.refresh_interval
 
 

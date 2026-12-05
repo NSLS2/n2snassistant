@@ -10,7 +10,7 @@ import urllib.parse
 
 import pytest
 
-from n2snassistant.server.holder import EntraError, Holder, serve
+from n2snassistant.server.holder import EntraError, GitHubError, Holder, serve
 
 
 def _jwt(claims: dict) -> str:
@@ -399,3 +399,214 @@ def test_harden_process_makes_child_non_dumpable():
         check=True,
     )
     assert out.stdout.strip() == "0"
+
+
+# -- GitHub -------------------------------------------------------------------
+
+
+class FakeBroker:
+    """The router's GitHub endpoints: records what the holder sent."""
+
+    def __init__(self, base_url, hub_token):
+        self.base_url = base_url
+        self.hub_token = hub_token
+        self.exchanged = []
+        self.refreshed = []
+        self.revoked = []
+        self.fail = {}  # op -> GitHubError
+        self.n = 0
+
+    def _tokens(self, expires_in=3600):
+        self.n += 1
+        return {
+            "access_token": f"ghu_{self.n}",
+            "refresh_token": f"ghr_{self.n}",
+            "expires_in": expires_in,
+        }
+
+    def exchange(self, code, verifier):
+        self.exchanged.append((code, verifier))
+        if "exchange" in self.fail:
+            raise self.fail["exchange"]
+        return {**self._tokens(), "login": "octocat"}
+
+    def refresh(self, refresh_token):
+        self.refreshed.append(refresh_token)
+        if "refresh" in self.fail:
+            raise self.fail["refresh"]
+        return self._tokens()
+
+    def revoke(self, access_token):
+        self.revoked.append(access_token)
+        if "revoke" in self.fail:
+            raise self.fail["revoke"]
+        return {"ok": True}
+
+
+GITHUB = {
+    "client_id": "Iv-gh",
+    "authorize_url": "https://github.example/login/oauth/authorize",
+    "redirect_uri": "https://assistant.example/_assistant/github/callback",
+    "broker_url": "https://assistant.example/_assistant/github",
+    "hub_token": "hub-token",
+}
+
+
+@pytest.fixture
+def gh(tmp_path, clock):
+    h = Holder(entra_factory=FakeEntra, now=clock, github_factory=FakeBroker)
+    reply = h.handle(
+        {
+            "op": "configure",
+            "client_id": "client-1",
+            "authority": "https://login.example/tenant",
+            "scopes": {"aifapim": "api://gw/access_as_user"},
+            "redirect_uri": "https://assistant.example/_assistant/callback",
+            "creds_dir": str(tmp_path / "creds"),
+            "min_ttl": 1800,
+            "refresh_interval": 900,
+            "github": GITHUB,
+        }
+    )
+    assert reply == {"ok": True}
+    return h
+
+
+def _connect(gh, code="gh-code"):
+    begin = gh.handle({"op": "github_begin"})
+    reply = gh.handle({"op": "github_finish", "code": code, "state": begin["state"]})
+    return begin, reply
+
+
+def _token_file(tmp_path):
+    return tmp_path / "creds" / "github" / "token"
+
+
+def test_github_is_off_without_configuration(holder):
+    assert holder.handle({"op": "github_begin"}) == {"ok": False, "error": "github_not_configured"}
+    assert "github" not in holder.handle({"op": "status"})
+
+
+def test_github_begin_is_a_pkce_authorize_url(gh):
+    begin = gh.handle({"op": "github_begin"})
+    url = urllib.parse.urlparse(begin["authorize_url"])
+    q = urllib.parse.parse_qs(url.query)
+    assert url.geturl().startswith("https://github.example/login/oauth/authorize?")
+    assert q["client_id"] == ["Iv-gh"]
+    assert q["redirect_uri"] == [GITHUB["redirect_uri"]]
+    assert q["state"] == [begin["state"]]
+    assert q["code_challenge_method"] == ["S256"]
+    assert "client_secret" not in q
+
+
+def test_github_token_file_exists_empty_from_the_start(gh, tmp_path):
+    assert _token_file(tmp_path).read_text() == ""
+
+
+def test_github_finish_sends_the_verifier_and_writes_the_token(gh, tmp_path):
+    begin, reply = _connect(gh)
+    assert reply == {"ok": True, "login": "octocat"}
+    code, verifier = gh.github.exchanged[0]
+    assert code == "gh-code"
+    challenge = urllib.parse.parse_qs(urllib.parse.urlparse(begin["authorize_url"]).query)[
+        "code_challenge"
+    ][0]
+    digest = hashlib.sha256(verifier.encode()).digest()
+    assert base64.urlsafe_b64encode(digest).rstrip(b"=").decode() == challenge
+    assert _token_file(tmp_path).read_text() == "ghu_1"
+    status = gh.handle({"op": "status"})
+    assert status["github"]["connected"] is True and status["github"]["login"] == "octocat"
+    assert "ghu_1" not in json.dumps(status) and "ghr_1" not in json.dumps(status)
+
+
+def test_github_finish_refuses_an_unknown_or_old_state(gh, clock):
+    assert gh.handle({"op": "github_finish", "code": "c", "state": "nope"})["error"] == (
+        "unknown_state"
+    )
+    begin = gh.handle({"op": "github_begin"})
+    clock.t += 601
+    reply = gh.handle({"op": "github_finish", "code": "c", "state": begin["state"]})
+    assert reply["error"] == "expired_state"
+    assert gh.github.exchanged == []
+
+
+def test_github_state_is_single_use(gh):
+    begin, _ = _connect(gh)
+    again = gh.handle({"op": "github_finish", "code": "c", "state": begin["state"]})
+    assert again["error"] == "unknown_state" and len(gh.github.exchanged) == 1
+
+
+def test_github_exchange_error_leaves_nothing_connected(gh, tmp_path):
+    gh.github.fail["exchange"] = GitHubError("bad_verification_code", "no")
+    _, reply = _connect(gh)
+    assert reply["ok"] is False and reply["error"] == "bad_verification_code"
+    assert _token_file(tmp_path).read_text() == ""
+    status = gh.handle({"op": "status"})
+    assert status["github"]["connected"] is False
+    assert status["github"]["error"]["error"] == "bad_verification_code"
+
+
+def test_github_refresh_keeps_the_newest_token_in_the_same_file(gh, tmp_path, clock):
+    _connect(gh)
+    path = _token_file(tmp_path)
+    inode = path.stat().st_ino
+    gh.tick()  # expires in 3600 s, min_ttl 1800: nothing to do yet
+    assert gh.github.refreshed == []
+    clock.t += 2000
+    gh.tick()
+    assert gh.github.refreshed == ["ghr_1"]
+    assert path.read_text() == "ghu_2" and path.stat().st_ino == inode
+    clock.t += 2000
+    gh.tick()
+    assert gh.github.refreshed == ["ghr_1", "ghr_2"]
+
+
+def test_github_refresh_failure_keeps_the_connection(gh, tmp_path, clock):
+    _connect(gh)
+    gh.github.fail["refresh"] = GitHubError("request_failed", "router down")
+    clock.t += 2000
+    gh.tick()
+    status = gh.handle({"op": "status"})["github"]
+    assert status["connected"] is True and status["error"]["error"] == "request_failed"
+    assert _token_file(tmp_path).read_text() == "ghu_1"
+    gh.github.fail.clear()
+    clock.t += 1000
+    gh.tick()
+    assert gh.handle({"op": "status"})["github"]["error"] is None
+    assert _token_file(tmp_path).read_text() == "ghu_2"
+
+
+def test_github_bad_refresh_token_disconnects(gh, tmp_path, clock):
+    _connect(gh)
+    gh.github.fail["refresh"] = GitHubError("bad_refresh_token", "expired")
+    clock.t += 2000
+    gh.tick()
+    status = gh.handle({"op": "status"})["github"]
+    assert status["connected"] is False and status["error"]["error"] == "bad_refresh_token"
+    assert _token_file(tmp_path).read_text() == ""
+
+
+def test_github_logout_revokes_and_empties_the_file(gh, tmp_path):
+    _connect(gh)
+    assert gh.handle({"op": "github_logout"}) == {"ok": True}
+    assert gh.github.revoked == ["ghu_1"]
+    assert _token_file(tmp_path).read_text() == ""
+    assert gh.handle({"op": "status"})["github"]["connected"] is False
+
+
+def test_github_logout_works_when_the_revoke_fails(gh, tmp_path):
+    _connect(gh)
+    gh.github.fail["revoke"] = GitHubError("unreachable", "gone")
+    assert gh.handle({"op": "github_logout"}) == {"ok": True}
+    assert _token_file(tmp_path).read_text() == ""
+
+
+def test_entra_logout_also_disconnects_github(gh, tmp_path):
+    _connect(gh)
+    gh.handle({"op": "logout"})
+    assert gh.github.revoked == ["ghu_1"] and _token_file(tmp_path).read_text() == ""
+
+
+def test_github_is_refreshed_without_an_entra_sign_in(gh, clock):
+    _connect(gh)
+    assert gh.seconds_to_tick() < 3600

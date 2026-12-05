@@ -9,6 +9,13 @@ own Hub token; they are plain JSON APIs, never shown to a browser directly.
     GET  /assistant/status
          -> {"signed_in": ..., "account": ..., "tokens": ..., "opencode": {...}}
     POST /assistant/auth/logout  -> {"ok": true}
+    POST /assistant/github/start   -> {"authorize_url": ..., "state": ...}
+    POST /assistant/github/finish  {"code": ..., "state": ...}
+         -> {"ok": true, "login": ...} | {"ok": false, "error": ...}
+    POST /assistant/github/logout  -> {"ok": true}
+
+The GitHub endpoints exist when GitHub is configured; the status then carries a
+`github` section ({"connected", "login", "expires_at", "error"}).
 """
 
 from __future__ import annotations
@@ -104,3 +111,28 @@ class StatusHandler(_AssistantAPI):
         }
         reply["signin_required"] = self.assistant.require_signin
         self.finish(json.dumps(reply))
+
+
+class GitHubStartHandler(_AssistantAPI):
+    @web.authenticated
+    async def post(self):
+        self.finish(json.dumps(await self.holder_call("github_begin")))
+
+
+class GitHubFinishHandler(_AssistantAPI):
+    @web.authenticated
+    async def post(self):
+        data = self.body()
+        code, state = data.get("code"), data.get("state")
+        if not isinstance(code, str) or not isinstance(state, str) or not code or not state:
+            raise web.HTTPError(400, "code and state are required")
+        reply = await self.holder_call("github_finish", code=code, state=state)
+        if not reply.get("ok"):
+            self.set_status(400)
+        self.finish(json.dumps(reply))
+
+
+class GitHubLogoutHandler(_AssistantAPI):
+    @web.authenticated
+    async def post(self):
+        self.finish(json.dumps(await self.holder_call("github_logout")))

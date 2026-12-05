@@ -58,8 +58,16 @@ c.JupyterHub.services = [
             "http://127.0.0.1:18000",
             "--login-domain",
             "example.org",
+            "--github-client-id",
+            "fake-gh-client",
+            "--github-url",
+            "http://127.0.0.1:8610",
+            "--github-api-url",
+            "http://127.0.0.1:8610/api",
             "--debug",
         ],
+        # The client secret is only ever in the router's environment.
+        "environment": {"N2SNASSISTANT_GITHUB_CLIENT_SECRET": "fake-gh-secret"},
         "oauth_redirect_uri": "http://127.0.0.1:8700/_assistant/oauth_callback",
         "oauth_no_confirm": True,
         "oauth_client_allowed_scopes": [

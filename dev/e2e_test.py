@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pathlib
 import sys
 import time
 import urllib.parse
@@ -16,6 +17,8 @@ from tornado.websocket import websocket_connect
 
 ROUTER = "http://127.0.0.1:8700"
 HUB = "http://127.0.0.1:18000"
+GITHUB = "http://127.0.0.1:8610"
+RUN = pathlib.Path("dev/.run/e2e")
 USER = "jdoe"
 failures = []
 
@@ -36,6 +39,23 @@ def wait_for(url, seconds=60):
             pass
         time.sleep(0.5)
     return False
+
+
+def gh_state() -> dict:
+    return requests.get(GITHUB + "/_test/state", timeout=5).json()
+
+
+def hub_login(session, url, user):
+    """Visit a router URL and sign in at the Hub as `user` (dummy authenticator)."""
+    r = session.get(url, allow_redirects=True)
+    xsrf = [c.value for c in session.cookies if c.name == "_xsrf" and c.path == "/hub/"][-1]
+    next_url = urllib.parse.parse_qs(urllib.parse.urlparse(r.url).query).get("next", [""])[0]
+    return session.post(
+        HUB + "/hub/login",
+        params={"next": next_url},
+        data={"username": user, "password": "x", "_xsrf": xsrf},
+        allow_redirects=True,
+    )
 
 
 def main() -> int:
@@ -243,15 +263,122 @@ def main() -> int:
     r = s.get(r.headers["Location"], allow_redirects=True)
     check("... which completes silently", "fake opencode web ui" in r.text, r.text[:120])
 
+    # 7c. GitHub: an opt-in page, the browser's way to GitHub and back, and tokens
+    # that live only in the holder (the router adds the client secret).
+    gh_file = RUN / "creds" / USER / "github" / "token"
+    form = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "same-origin", "Accept": "text/html"}
+    connect_url = ROUTER + "/_assistant/github/connect"
+    callback_url = ROUTER + "/_assistant/github/callback"
+    r = s.get(ROUTER + "/_assistant/github")
+    check(
+        "github page offers to connect",
+        r.status_code == 200 and "Connect GitHub" in r.text,
+        f"{r.status_code} {r.text[:200]}",
+    )
+    check("github token file starts empty", gh_file.read_text() == "", gh_file.read_text()[:20])
+    r = s.post(connect_url, headers={**form, "Sec-Fetch-Site": "cross-site"}, allow_redirects=False)
+    check("cross-site connect refused", r.status_code == 403, r.status_code)
+    r = s.post(connect_url, headers=form, allow_redirects=False)
+    loc = r.headers.get("Location", "")
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)
+    check(
+        "connect goes to github's authorize page with pkce",
+        r.status_code == 302
+        and loc.startswith(GITHUB + "/login/oauth/authorize")
+        and q.get("code_challenge_method") == ["S256"]
+        and q.get("client_id") == ["fake-gh-client"]
+        and q.get("redirect_uri") == [callback_url]
+        and "client_secret" not in q,
+        loc,
+    )
+    r = s.get(loc, allow_redirects=True)
+    check(
+        "github connected page",
+        r.url == ROUTER + "/_assistant/github" and "Connected as" in r.text and "octocat" in r.text,
+        f"{r.url} {r.text[:200]}",
+    )
+    token = gh_file.read_text()
+    check(
+        "github token file written, private",
+        token.startswith("ghu_") and (gh_file.stat().st_mode & 0o777) == 0o600,
+        token[:8],
+    )
+    check(
+        "code redeemed once, through the router with the secret",
+        gh_state()["exchanges"] == 1 and gh_state()["refused"] == [],
+        gh_state(),
+    )
+    deadline = time.time() + 30
+    while time.time() < deadline and gh_state()["refreshes"] < 1:
+        time.sleep(0.5)
+    check(
+        "holder refreshed the short-lived token through the router",
+        gh_state()["refreshes"] >= 1
+        and gh_file.read_text().startswith("ghu_")
+        and gh_file.read_text() != token,
+        gh_state(),
+    )
+    refreshes = gh_state()["refreshes"]
+    for what, client, headers in (
+        ("without a token", requests, {}),
+        ("with only a browser cookie", s, {"Sec-Fetch-Mode": "cors"}),
+        ("with a made-up token", requests, {"Authorization": "token nonsense"}),
+    ):
+        for op, body in (
+            ("refresh", {"refresh_token": "ghr_x"}),
+            ("exchange", {"code": "c", "code_verifier": "v"}),
+            ("revoke", {"access_token": "ghu_x"}),
+        ):
+            r = client.post(ROUTER + f"/_assistant/github/{op}", json=body, headers=headers)
+            check(f"broker {op} refused {what}", r.status_code == 401, r.status_code)
+    check("... and GitHub was not called", gh_state()["refreshes"] == refreshes, gh_state())
+    r = s.post(connect_url, headers=form, allow_redirects=False)
+    r = s.get(callback_url, params={"code": "x", "state": "wrong"}, allow_redirects=False)
+    check("callback with the wrong state refused", r.status_code == 403, r.status_code)
+    r = s.get(callback_url, params={"code": "x", "state": "x"}, allow_redirects=False)
+    check("callback with no pending connect refused", r.status_code == 400, r.status_code)
+    s.post(connect_url, headers=form, allow_redirects=False)
+    cookie = [c.value for c in s.cookies if c.name == "assistant-github"][-1]
+    other = requests.Session()
+    other.headers.update({"Sec-Fetch-Mode": "navigate", "Accept": "text/html"})
+    other.cookies.set("assistant-github", cookie, domain="127.0.0.1", path="/")
+    r = hub_login(other, callback_url + "?code=x&state=y", "jroe")
+    check(
+        "another user's callback refused",
+        r.status_code == 403 and "another JupyterHub user" in r.text,
+        f"{r.status_code} {r.text[:160]}",
+    )
+    r = s.post(ROUTER + "/_assistant/github/disconnect", headers=form, allow_redirects=True)
+    check(
+        "disconnect empties the token file, revokes the token and offers to connect",
+        gh_file.read_text() == ""
+        and len(gh_state()["revoked"]) == 1
+        and "Connect GitHub" in r.text,
+        f"{gh_state()['revoked']} {r.text[:120]}",
+    )
+    r = s.post(connect_url, headers=form, allow_redirects=False)
+    r = s.get(r.headers["Location"], allow_redirects=True)
+    check("connect again", "Connected as" in r.text and gh_file.read_text().startswith("ghu_"))
+
     # 8. Logout clears the router cookies; the next visit goes back to the Hub.
     r = s.get(ROUTER + "/_assistant/logout")
     check("logout page", "Signed out" in r.text, r.status_code)
+    check(
+        "logout also revokes the github token and empties its file",
+        gh_file.read_text() == "" and len(gh_state()["revoked"]) == 2,
+        gh_state()["revoked"],
+    )
     r = s.get(ROUTER + "/", allow_redirects=False)
     check(
         "after logout: to hub",
         r.status_code == 302 and "/hub/api/oauth2/authorize" in r.headers.get("Location", ""),
         r.headers.get("Location"),
     )
+
+    # 9. Nothing secret reached a log (the Hub log has the router's and the servers').
+    log = (RUN / "hub.log").read_text()
+    for needle in ("ghu_", "ghr_", "fake-gh-secret"):
+        check(f"{needle} is not in the hub log", needle not in log)
 
     print()
     if failures:

@@ -19,3 +19,7 @@ c.AssistantServerExtension.scopes = {
     "observability": "api://observability/access_as_user",
 }
 c.AssistantServerExtension.redirect_uri = "http://127.0.0.1:8700/_assistant/callback"
+c.AssistantServerExtension.github_client_id = "fake-gh-client"
+c.AssistantServerExtension.github_url = "http://127.0.0.1:8610"
+# The holder looks at the GitHub token often, so a short-lived one is refreshed in the test.
+c.AssistantServerExtension.refresh_interval = 2

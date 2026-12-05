@@ -41,6 +41,16 @@ from tornado import web
 from tornado.httpserver import HTTPServer
 from tornado.log import app_log
 
+from .github import GitHubApp
+from .github_handlers import (
+    GitHubCallback,
+    GitHubConnect,
+    GitHubDisconnect,
+    GitHubExchange,
+    GitHubPage,
+    GitHubRefresh,
+    GitHubRevoke,
+)
 from .handlers import EntraCallback, Health, Logout, Main, OAuthCallback, ServiceWorker, Status
 from .hub import HubClient
 
@@ -109,6 +119,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=_env("LOGIN_DOMAIN", ""),
         help="appended to the Hub user name for Entra's login_hint (user@domain); empty: no hint",
     )
+    p.add_argument(
+        "--github-client-id",
+        default=_env("GITHUB_CLIENT_ID"),
+        help="client ID of the GitHub App for the opt-in GitHub connection; its client "
+        "secret is read from N2SNASSISTANT_GITHUB_CLIENT_SECRET (never a flag)",
+    )
+    p.add_argument("--github-url", default=_env("GITHUB_URL", "https://github.com"))
+    p.add_argument("--github-api-url", default=_env("GITHUB_API_URL", "https://api.github.com"))
     p.add_argument("--ssl-cert", default=_env("SSL_CERT"))
     p.add_argument("--ssl-key", default=_env("SSL_KEY"))
     p.add_argument(
@@ -163,6 +181,21 @@ def make_app(args: argparse.Namespace) -> web.Application:
         app_log.error("JUPYTERHUB_API_TOKEN is not set: start this service from JupyterHub")
         sys.exit(2)
 
+    github = None
+    if args.github_client_id:
+        secret = os.environ.get("N2SNASSISTANT_GITHUB_CLIENT_SECRET")
+        if not secret:
+            app_log.error("--github-client-id needs N2SNASSISTANT_GITHUB_CLIENT_SECRET")
+            sys.exit(2)
+        github = GitHubApp(
+            args.github_client_id,
+            secret,
+            options.public_url + "/_assistant/github/callback",
+            args.github_url,
+            args.github_api_url,
+            validate_cert=options.validate_cert,
+        )
+
     hub = HubClient(
         options.hub_api_url,
         options.proxy_url,
@@ -176,11 +209,20 @@ def make_app(args: argparse.Namespace) -> web.Application:
             (r"/_assistant/callback", EntraCallback),
             (r"/_assistant/status", Status),
             (r"/_assistant/logout", Logout),
+            (r"/_assistant/github", GitHubPage),
+            (r"/_assistant/github/connect", GitHubConnect),
+            (r"/_assistant/github/callback", GitHubCallback),
+            (r"/_assistant/github/disconnect", GitHubDisconnect),
+            (r"/_assistant/github/exchange", GitHubExchange),
+            (r"/_assistant/github/refresh", GitHubRefresh),
+            (r"/_assistant/github/revoke", GitHubRevoke),
             (r"/sw.js", ServiceWorker),
             (r"/(.*)", Main),
         ],
         hub_auth=hub_auth,
         hub=hub,
+        github=github,
+        github_calls={},
         assistant=options,
         signin_cache={},
         cookie_secret=cookie_secret,

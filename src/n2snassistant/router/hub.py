@@ -62,6 +62,14 @@ class HubClient:
     async def user_model(self, name: str, token: str) -> dict:
         return await self._request(f"{self.api_url}/users/{quote(name)}", token)
 
+    async def token_user(self, token: str) -> str:
+        """The Hub user a token belongs to (any token the Hub issued to a user:
+        the one the user's own server was started with is the caller here)."""
+        model = await self._request(f"{self.api_url}/user", token)
+        if model.get("kind") != "user":
+            raise HubError(403, "not a user token")
+        return model["name"]
+
     def server_started(self, user_model: dict) -> str:
         """The server's start time as the Hub reports it: it changes with every
         new job, and so does everything the server knew (the sign-in)."""
