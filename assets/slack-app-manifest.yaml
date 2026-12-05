@@ -10,6 +10,11 @@
 # PKCE and token rotation cannot be turned off again (PKCE only through Slack support). With PKCE on,
 # Slack expires refresh tokens after 30 days; the assistant's job ends within a day.
 #
+# NSLS-II's Slack is a workspace of an Enterprise Grid organization, and the assistant needs an
+# organization-wide token (org_deploy_enabled): the install page then offers "An organization" or
+# "A workspace", and only the organization is accepted by the router. The token reaches the
+# workspaces the app is added to, and some methods then need a team_id (see the README).
+#
 # The redirect URL is the router's callback on the published host name. Add the production host
 # (https://assistant.nsls2.bnl.gov/_assistant/slack/callback) when the production assistant exists.
 display_information:
@@ -37,6 +42,6 @@ oauth_config:
       - bookmarks:read    # bookmarks of a channel
       - reactions:read    # who reacted to a message with what
 settings:
-  org_deploy_enabled: false
+  org_deploy_enabled: true
   socket_mode_enabled: false
   token_rotation_enabled: true

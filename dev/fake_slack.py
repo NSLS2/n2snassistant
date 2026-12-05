@@ -7,14 +7,17 @@ first exchange and at the top level for a refresh).
     GET  /oauth/v2/authorize         redirects straight back with a code
     POST /api/oauth.v2.access        code + PKCE verifier, or a refresh token; the
                                      client secret as HTTP Basic when there is one
-    POST /api/auth.test              the user and workspace of a live access token
+    POST /api/auth.test              the user and organization of a live access token
     POST /api/auth.revoke            revoke a live access token
     GET  /_test/state                what the tests assert on
 
-The first access token lives 1200 s (under the holder's 1800 s margin, so the
-holder refreshes it at once); later ones 43200 s. CONFIG changes the behaviour
-for a test: the workspace, rotation off, a client secret required, or a refresh
-whose answer is lost (the connection is closed after the token is used up).
+The token is organization-wide by default (`is_enterprise_install: true`, no
+`team`, `enterprise.id`), as Slack answers for an org-level install. The first
+access token lives 1200 s (under the holder's 1800 s margin, so the holder
+refreshes it at once); later ones 43200 s. CONFIG changes the behaviour for a
+test: a token for a single workspace (`org` false), another organization,
+rotation off, a client secret required, or a refresh whose answer is lost (the
+connection is closed after the token is used up).
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from tornado import web
 CLIENT_ID = "fake-slack-client"
 SECRET = "fake-slack-secret"
 TEAM_ID = "TFAKE"
+ENTERPRISE_ID = "EFAKE"
 CONFIG: dict = {}
 CODES: dict[str, dict] = {}
 REFRESH: set[str] = set()
@@ -42,14 +46,29 @@ STATE: dict = {}
 
 def reset(**config) -> None:
     CONFIG.clear()
-    CONFIG.update({"team": TEAM_ID, "rotation": True, "need_secret": False, "drop_refresh": False})
+    CONFIG.update(
+        {
+            "org": True,
+            "enterprise": ENTERPRISE_ID,
+            "rotation": True,
+            "need_secret": False,
+            "drop_refresh": False,
+        }
+    )
     CONFIG.update(config)
     CODES.clear()
     REFRESH.clear()
     ACCESS.clear()
     STATE.clear()
     STATE.update(
-        {"exchanges": 0, "refresh_requests": 0, "refreshes": 0, "revoked": [], "refused": []}
+        {
+            "exchanges": 0,
+            "refresh_requests": 0,
+            "refreshes": 0,
+            "revoked": [],
+            "refused": [],
+            "authorize_teams": [],
+        }
     )
 
 
@@ -65,6 +84,7 @@ class Authorize(web.RequestHandler):
         q = {k: self.get_argument(k, "") for k in self.request.arguments}
         if q.get("client_id") != CLIENT_ID or not q.get("user_scope"):
             raise web.HTTPError(400, "bad client_id or no user_scope")
+        STATE["authorize_teams"].append(q.get("team", ""))
         code = secrets.token_urlsafe(16)
         CODES[code] = {
             "challenge": q.get("code_challenge", ""),
@@ -128,7 +148,12 @@ class Access(Api):
         if CONFIG["rotation"]:
             REFRESH.add(refresh)
             token.update({"refresh_token": refresh, "expires_in": expires})
-        out = {"ok": True, "team": {"id": CONFIG["team"], "name": "fake-team"}}
+        out = {
+            "ok": True,
+            "team": None if CONFIG["org"] else {"id": TEAM_ID, "name": "fake-team"},
+            "enterprise": {"id": CONFIG["enterprise"], "name": "fake-org"},
+            "is_enterprise_install": CONFIG["org"],
+        }
         out.update({"authed_user": {"id": "U1", **token}} if first else token)
         self.answer(out)
 
@@ -142,8 +167,10 @@ class AuthTest(Api):
                 "ok": True,
                 "user": "fake.user",
                 "user_id": "U1",
-                "team": "fake-team",
-                "team_id": CONFIG["team"],
+                "team": None if CONFIG["org"] else "fake-team",
+                "team_id": None if CONFIG["org"] else TEAM_ID,
+                "enterprise_id": CONFIG["enterprise"],
+                "is_enterprise_install": CONFIG["org"],
             }
         )
 

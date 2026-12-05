@@ -39,7 +39,7 @@ def _app(fake, secret=""):
     return SlackApp(
         fake.CLIENT_ID,
         secret,
-        fake.TEAM_ID,
+        fake.ENTERPRISE_ID,
         REDIRECT,
         url=fake.base,
         api_url=fake.base + "/api",
@@ -58,12 +58,12 @@ def _code(fake, verifier="the-verifier"):
     return code, verifier
 
 
-async def test_exchange_returns_expiring_tokens_and_the_identity(fake):
+async def test_exchange_returns_expiring_org_tokens_and_the_identity(fake):
     code, verifier = _code(fake)
     out = await _app(fake).exchange(code, verifier)
     assert out["access_token"] in fake.ACCESS
     assert out["refresh_token"].startswith("xoxe-") and out["expires_in"] == 1200
-    assert out["login"] == "fake.user in fake-team"
+    assert out["login"] == "fake.user in fake-org"
     assert fake.STATE["exchanges"] == 1
 
 
@@ -74,12 +74,23 @@ async def test_exchange_with_a_wrong_verifier_is_refused(fake):
     assert e.value.error == "bad_code_verifier"
 
 
-async def test_a_token_for_another_workspace_is_refused_and_revoked(fake):
-    fake.reset(team="TOTHER")
+async def test_a_single_workspace_token_is_refused_and_revoked_with_a_clear_reason(fake):
+    fake.reset(org=False)
     code, verifier = _code(fake)
     with pytest.raises(ProviderError) as e:
         await _app(fake).exchange(code, verifier)
-    assert e.value.error == "wrong_workspace"
+    assert e.value.error == "wrong_organization"
+    assert "workspace TFAKE" in e.value.description
+    assert len(fake.STATE["revoked"]) == 1 and not fake.ACCESS
+
+
+async def test_a_token_for_another_organization_is_refused_and_revoked(fake):
+    fake.reset(enterprise="EOTHER")
+    code, verifier = _code(fake)
+    with pytest.raises(ProviderError) as e:
+        await _app(fake).exchange(code, verifier)
+    assert e.value.error == "wrong_organization"
+    assert "organization EOTHER" in e.value.description
     assert len(fake.STATE["revoked"]) == 1 and not fake.ACCESS
 
 
@@ -105,7 +116,7 @@ async def test_the_client_secret_is_sent_as_basic_auth_when_there_is_one(fake):
     fake.reset(need_secret=True)
     code, verifier = _code(fake)
     out = await _app(fake, secret=fake.SECRET).exchange(code, verifier)
-    assert out["login"] == "fake.user in fake-team"
+    assert out["login"] == "fake.user in fake-org"
 
 
 async def test_a_refresh_token_works_once(fake):

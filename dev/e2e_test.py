@@ -422,6 +422,7 @@ def main() -> int:
         and loc.startswith(SLACK + "/oauth/v2/authorize")
         and q.get("code_challenge_method") == ["S256"]
         and q.get("client_id") == ["fake-slack-client"]
+        and q.get("team") == ["EFAKE"]
         and q.get("redirect_uri") == [slack_callback]
         and "client_secret" not in q
         and "channels:read" in scopes
@@ -433,7 +434,7 @@ def main() -> int:
     r = s.get(loc, allow_redirects=True)
     check(
         "slack connected page",
-        r.url == ROUTER + PAGE and "fake.user in fake-team" in r.text,
+        r.url == ROUTER + PAGE and "fake.user in fake-org" in r.text,
         f"{r.url} {r.text[:200]}",
     )
     slack_token = slack_file.read_text()
@@ -469,7 +470,7 @@ def main() -> int:
         "renew now gets a new slack token",
         slack_state()["refreshes"] == before + 1
         and slack_file.read_text() != token_before
-        and "fake.user in fake-team" in r.text,
+        and "fake.user in fake-org" in r.text,
         f"{slack_state()} {r.text[:120]}",
     )
     refreshes = slack_state()["refreshes"]
@@ -520,7 +521,7 @@ def main() -> int:
     r = s.get(r.headers["Location"], allow_redirects=True)
     check(
         "slack connect again",
-        "fake.user in fake-team" in r.text and slack_file.read_text().startswith("xoxe.xoxp-"),
+        "fake.user in fake-org" in r.text and slack_file.read_text().startswith("xoxe.xoxp-"),
     )
 
     # 8. Logout clears the router cookies; the next visit goes back to the Hub.

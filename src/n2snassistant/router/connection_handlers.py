@@ -34,6 +34,35 @@ from .hub import HubError
 # Calls per user per minute to the endpoints that may use a client secret.
 BROKER_LIMIT = 30
 PAGE_URL = "/_assistant/connections"
+# What to do about an error the user can fix.
+HINTS = {
+    "wrong_organization": (
+        "Slack gave the app access to a single workspace or to another organization. "
+        "On Slack's page choose &ldquo;An organization&rdquo; (Brookhaven National Laboratory) "
+        "and connect again."
+    ),
+    "client_secret_needed": (
+        "The router needs the Slack app's client secret: tell the administrators."
+    ),
+    "no_refresh_token": (
+        "The Slack app must have token rotation turned on: tell the administrators."
+    ),
+}
+
+
+def failure(detail: str) -> str:
+    """The page text for an error answer of the user's server: the code, its hint, the detail."""
+    try:
+        answer = json.loads(detail)
+        code, more = str(answer.get("error", detail)), str(answer.get("detail", ""))
+    except (ValueError, AttributeError):
+        code, more = detail, ""
+    text = f"<p><code>{xhtml_escape(code)}</code></p>"
+    if code in HINTS:
+        text += f"<p>{HINTS[code]}</p>"
+    if more:
+        text += f"<p>{xhtml_escape(more)}</p>"
+    return text
 
 
 def cookie_name(provider: str) -> str:
@@ -165,15 +194,8 @@ class Callback(ConnectionBase):
                 body={"code": self.get_argument("code", ""), "state": state},
             )
         except HubError as e:
-            detail = e.message
-            try:
-                detail = json.loads(detail).get("error", detail)
-            except (ValueError, AttributeError):
-                pass
-            app_log.warning("%s connect failed for %s: %s", name, self.user_name, detail)
-            return self.page(
-                "Not connected", f"<p><code>{xhtml_escape(str(detail))}</code></p>" + again, 400
-            )
+            app_log.warning("%s connect failed for %s: %s", name, self.user_name, e.message)
+            return self.page("Not connected", failure(e.message) + again, 400)
         app_log.info("%s connected for %s as %s", name, self.user_name, result.get("login"))
         self.redirect(PAGE_URL)
 
@@ -189,17 +211,9 @@ class Renew(ConnectionBase):
                 method="POST",
             )
         except HubError as e:
-            detail = e.message
-            try:
-                detail = json.loads(detail).get("error", detail)
-            except (ValueError, AttributeError):
-                pass
-            app_log.warning("%s renew failed for %s: %s", name, self.user_name, detail)
+            app_log.warning("%s renew failed for %s: %s", name, self.user_name, e.message)
             return self.page(
-                "Not renewed",
-                f"<p><code>{xhtml_escape(str(detail))}</code></p>"
-                f"<p><a href='{PAGE_URL}'>Back</a></p>",
-                400,
+                "Not renewed", failure(e.message) + f"<p><a href='{PAGE_URL}'>Back</a></p>", 400
             )
         self.redirect(PAGE_URL)
 
@@ -270,7 +284,12 @@ class BrokerBase(web.RequestHandler):
             out = await coro
         except ProviderError as e:
             app_log.warning(
-                "%s %s for %s refused: %s", self.provider.name, what, self.user_name, e.error
+                "%s %s for %s refused: %s (%s)",
+                self.provider.name,
+                what,
+                self.user_name,
+                e.error,
+                e.description,
             )
             return self.reply({"ok": False, "error": e.error, "detail": e.description}, 400)
         self.reply({"ok": True, **(out or {})})

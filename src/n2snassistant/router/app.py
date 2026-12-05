@@ -139,9 +139,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "N2SNASSISTANT_SLACK_CLIENT_SECRET (never a flag)",
     )
     p.add_argument(
-        "--slack-team-id",
-        default=_env("SLACK_TEAM_ID"),
-        help="the only Slack workspace whose tokens are accepted (a team ID, T...)",
+        "--slack-enterprise-id",
+        default=_env("SLACK_ENTERPRISE_ID"),
+        help="the only Slack organization whose organization-wide tokens are accepted "
+        "(an Enterprise ID, E...)",
     )
     p.add_argument("--slack-url", default=_env("SLACK_URL", "https://slack.com"))
     p.add_argument("--slack-api-url", default=_env("SLACK_API_URL", "https://slack.com/api"))
@@ -215,14 +216,14 @@ def make_app(args: argparse.Namespace) -> web.Application:
             validate_cert=options.validate_cert,
         )
     if args.slack_client_id:
-        if not args.slack_team_id:
-            app_log.error("--slack-client-id needs --slack-team-id")
+        if not args.slack_enterprise_id:
+            app_log.error("--slack-client-id needs --slack-enterprise-id")
             sys.exit(2)
         connections["slack"] = SlackApp(
             args.slack_client_id,
             # Optional: only if Slack wants it for a refresh (see slack.py).
             os.environ.get("N2SNASSISTANT_SLACK_CLIENT_SECRET", ""),
-            args.slack_team_id,
+            args.slack_enterprise_id,
             callback.format("slack"),
             args.slack_url,
             args.slack_api_url,

@@ -23,5 +23,6 @@ c.AssistantServerExtension.github_client_id = "fake-gh-client"
 c.AssistantServerExtension.github_url = "http://127.0.0.1:8610"
 c.AssistantServerExtension.slack_client_id = "fake-slack-client"
 c.AssistantServerExtension.slack_url = "http://127.0.0.1:8620"
+c.AssistantServerExtension.slack_org_id = "EFAKE"
 # The holder looks at the connections' tokens often, so a short-lived one is refreshed in the test.
 c.AssistantServerExtension.refresh_interval = 2

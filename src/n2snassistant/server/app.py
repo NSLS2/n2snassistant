@@ -112,6 +112,12 @@ class AssistantServerExtension(ExtensionApp):
         "https://slack.com",
         help="Slack's web address, where the browser is sent to authorize.",
     ).tag(config=True)
+    slack_org_id = Unicode(
+        "",
+        help="The Slack Enterprise organization (E...) to authorize against, so Slack offers "
+        "an organization-wide install (a hint; the router refuses a token for any other "
+        "organization, or for a single workspace).",
+    ).tag(config=True)
     slack_user_scopes = List(
         Unicode(),
         default_value=[
@@ -244,7 +250,10 @@ class AssistantServerExtension(ExtensionApp):
                     "client_id": self.slack_client_id,
                     "authorize_url": self.slack_url.rstrip("/") + "/oauth/v2/authorize",
                     "redirect_uri": router + "/slack/callback",
-                    "query": {"user_scope": ",".join(self.slack_user_scopes)},
+                    "query": {
+                        "user_scope": ",".join(self.slack_user_scopes),
+                        **({"team": self.slack_org_id} if self.slack_org_id else {}),
+                    },
                 }
             if providers:
                 settings["connections"] = {

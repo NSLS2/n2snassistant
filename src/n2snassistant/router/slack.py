@@ -1,4 +1,10 @@
-"""The router's Slack client (a read-only user token, rotating, PKCE).
+"""The router's Slack client (a read-only user token, rotating, PKCE, organization-wide).
+
+The app is installed for the whole Slack Enterprise organization: the answer
+has `is_enterprise_install: true`, no `team`, and `enterprise.id` names the
+organization. The token reaches the workspaces the app has been added to, and
+some Slack methods then need a `team_id`. A token for a single workspace or for
+another organization is refused.
 
 Slack accepts the code exchange without the app's client secret for a PKCE
 app. It promises the same for a refresh only for a desktop redirect, and this
@@ -9,9 +15,10 @@ when Slack asks for it.
 Slack's refresh tokens work once: the answer to a refresh carries the next
 one. So a refresh is never repeated inside a call; if its answer is lost the
 holder's next attempt meets `invalid_refresh_token` and the user connects
-again. Every token is checked before it is handed on: the workspace must be
-the expected one and the answer must hold an expiring user token and a refresh
-token; otherwise the token is revoked and an error is returned."""
+again. Every token is checked before it is handed on: it must be an
+organization-wide token of the expected organization, and the answer must hold
+an expiring user token and a refresh token; otherwise the token is revoked and
+an error is returned."""
 
 from __future__ import annotations
 
@@ -45,15 +52,16 @@ class SlackApp(Provider):
     name = "slack"
     title = "Slack"
     description = (
-        "Read-only access to the Slack channels you can read in the NSLS-II workspace "
-        "(no direct messages), through the NSLS-II Assistant Slack app."
+        "Read-only access to the Slack channels you can read in the workspaces of the "
+        "organization that the app has been added to (no direct messages), through the "
+        "NSLS-II Assistant Slack app."
     )
 
     def __init__(
         self,
         client_id: str,
         client_secret: str,
-        team_id: str,
+        enterprise_id: str,
         redirect_uri: str,
         url: str = "https://slack.com",
         api_url: str = "https://slack.com/api",
@@ -62,7 +70,7 @@ class SlackApp(Provider):
         super().__init__(validate_cert)
         self.client_id = client_id
         self._secret = client_secret
-        self.team_id = team_id
+        self.enterprise_id = enterprise_id
         self.redirect_uri = redirect_uri
         self.url = url.rstrip("/")
         self.api_url = api_url.rstrip("/")
@@ -129,23 +137,29 @@ class SlackApp(Provider):
             {"code": code, "code_verifier": verifier, "redirect_uri": self.redirect_uri}
         )
         access = str(token_source(data).get("access_token", ""))
-        team = data.get("team")
-        team_id = team.get("id") if isinstance(team, dict) else None
+        enterprise = data.get("enterprise")
+        org_id = enterprise.get("id") if isinstance(enterprise, dict) else None
+        org_name = enterprise.get("name") if isinstance(enterprise, dict) else None
         try:
-            if team_id != self.team_id:
+            if not data.get("is_enterprise_install") or org_id != self.enterprise_id:
+                team = data.get("team")
+                team_id = team.get("id") if isinstance(team, dict) else None
+                found = f"workspace {team_id}" if team_id else f"organization {org_id}"
                 raise ProviderError(
-                    "wrong_workspace", f"the token is for {team_id or 'another workspace'}"
+                    "wrong_organization",
+                    f"Slack gave the app access to {found}, not to the whole organization "
+                    f"{self.enterprise_id}",
                 )
             out = self._tokens(data)
             who = await self._call("auth.test", bearer=access)
             if not who.get("ok"):
                 raise ProviderError(str(who.get("error", "auth_test_failed")), "auth.test failed")
-            if who.get("team_id") != self.team_id:
-                raise ProviderError("wrong_workspace", "auth.test names another workspace")
+            if who.get("enterprise_id") != self.enterprise_id:
+                raise ProviderError("wrong_organization", "auth.test names another organization")
         except ProviderError:
             await self._revoke_quietly(access)
             raise
-        out["login"] = f"{who.get('user')} in {who.get('team')}"
+        out["login"] = f"{who.get('user') or who.get('user_id')} in {org_name or org_id}"
         return out
 
     async def refresh(self, refresh_token: str) -> dict:

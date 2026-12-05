@@ -232,11 +232,21 @@ replace it): the router reads it from `N2SNASSISTANT_GITHUB_CLIENT_SECRET`
 
 **Slack.** A Slack app with PKCE and token rotation on and user scopes only
 (`assets/slack-app-manifest.yaml`: read scopes, no direct messages, no write
-scope), redirect `<public url>/_assistant/slack/callback`. Set
-`--slack-client-id` and `--slack-team-id` (the only workspace whose tokens are
-accepted) on the router and `AssistantServerExtension.slack_client_id` on the
-server. The router refuses, and revokes, a token for another workspace or one
-that does not expire. Slack takes the code exchange without the app's client
+scope), redirect `<public url>/_assistant/slack/callback`. NSLS-II's Slack is a
+workspace of an Enterprise organization, and the app is installed for the
+**whole organization**: Slack answers with `is_enterprise_install: true`, no
+`team` and the organization's `enterprise.id`, and the token reaches the
+workspaces the app has been added to (the install page offers "An
+organization" or "A workspace"; the authorize URL carries the organization ID
+as `team` so the organization is preselected). Some Slack methods
+(`conversations.list`, `search.messages`, `users.list`, `usergroups.list`, ...)
+need a `team_id` with such a token; passing one is harmless for a workspace
+token. Set `--slack-client-id` and `--slack-enterprise-id` (the only
+organization whose tokens are accepted) on the router and
+`AssistantServerExtension.slack_client_id` and `slack_org_id` on the server. The
+router refuses, and revokes, a token for a single workspace or for another
+organization (`wrong_organization`: the page says to choose "An organization"),
+and one that does not expire. Slack takes the code exchange without the app's client
 secret for a PKCE app, but only promises the same for a refresh with a desktop
 redirect, and this one is a web redirect. So the router uses
 `N2SNASSISTANT_SLACK_CLIENT_SECRET` when it is set, and without it names the
