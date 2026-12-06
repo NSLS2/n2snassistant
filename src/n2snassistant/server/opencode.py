@@ -46,11 +46,12 @@ def _is_jupyter_cookie(name: str) -> bool:
 
 
 def backend_origin(headers, path: str, address: str, port: int) -> None:
-    """OpenCode hands out a terminal's WebSocket ticket only when the Origin of
-    the request is its own Host (or loopback). Behind the router both name the
-    Hub, so Origin and Host are set to the sandbox's address for that one
-    request; the same-origin check has already been made on the way in."""
-    if path.endswith("/connect-token") and "Origin" in headers:
+    """OpenCode hands out a terminal's WebSocket ticket, and opens the terminal's
+    WebSocket, only when the Origin of the request is its own Host (or
+    loopback). Behind the router both name the Hub, so Origin and Host are set
+    to the sandbox's address for those two requests; the same-origin check has
+    already been made on the way in."""
+    if path.endswith(("/connect-token", "/connect")) and "Origin" in headers:
         headers["Origin"] = f"http://{address}:{port}"
         headers["Host"] = f"{address}:{port}"
 

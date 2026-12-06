@@ -87,7 +87,7 @@ STARTING_CSS = f"""
 @keyframes twinkle {{ 0%, 100% {{ transform: scale(.8); opacity: .65; }}
   50% {{ transform: scale(1.08); opacity: 1; }} }}
 .starting .status {{ margin: 0 0 .8em; }}
-.quote {{ min-height: 1.6em; margin: 0; color: #858889; font-style: italic; font-size: 90%;
+.quote {{ min-height: 1.6em; margin: 0; color: #636667; font-style: italic; font-size: 90%;
   transition: opacity .6s; }}
 .quote.out {{ opacity: 0; }}
 @media (prefers-reduced-motion: reduce) {{
@@ -131,7 +131,7 @@ table.status th { background: #eaeaea; }
 .project select { flex: 0 1 22em; min-width: 0; padding: .4em .5em; font: inherit;
                   background: #fff; border: 1px solid #c0c0c0; }
 .project .button { margin: 0; padding: .4em 1em; }
-.project small { display: block; margin-top: .3em; color: #858889; }
+.project small { display: block; margin-top: .3em; color: #636667; }
 </style></head>
 <body><h1>%%TITLE%%</h1>%%BODY%%%%SCRIPT%%</body></html>
 """.replace("</style>", STARTING_CSS + "</style>")

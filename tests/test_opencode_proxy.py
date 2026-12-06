@@ -15,6 +15,14 @@ def test_the_terminal_ticket_request_names_the_sandbox_as_origin_and_host():
     assert h["Origin"] == "http://127.1.2.1:8123" and h["Host"] == "127.1.2.1:8123"
 
 
+def test_the_terminal_websocket_gets_the_same_origin_and_host():
+    h = headers()
+    backend_origin(
+        h, "/user/jo/oc/opencode/api/experimental/persistent-pty/pty_1/connect", "127.1.2.1", 8123
+    )
+    assert h["Origin"] == "http://127.1.2.1:8123" and h["Host"] == "127.1.2.1:8123"
+
+
 def test_other_requests_keep_their_origin_and_host():
     h = headers()
     backend_origin(h, "/user/jo/oc/opencode/api/session", "127.1.2.1", 8123)
