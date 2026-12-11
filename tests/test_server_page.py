@@ -1,0 +1,202 @@
+import json
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+from tornado import web
+from tornado.httputil import HTTPHeaders
+
+from n2snassistant.router.handlers import Base, Logout, ServerPage
+from n2snassistant.router.hub import HubClient, HubError
+from n2snassistant.router.pages import landing_user, server_page, when
+
+NOW = datetime(2026, 12, 9, 15, 30, tzinfo=UTC)
+SERVER = {"started": "2026-12-09T15:00:00.000000Z", "last_activity": "2026-12-09T15:28:00Z"}
+
+
+def actions(html):
+    return [a for a in ("start", "stop", "delete") if f'name="action" value="{a}"' in html]
+
+
+def test_a_running_server_offers_stop_and_delete_with_a_confirmation():
+    html = server_page("running", SERVER, NOW)
+    assert actions(html) == ["stop", "delete"] and "Running" in html
+    assert 'onsubmit="return confirm(' in html
+    assert "30 min ago (2026-12-09 10:00 EST)" in html and "2 min ago" in html
+
+
+def test_a_starting_server_can_be_cancelled_and_shows_the_waiting_turtle():
+    html = server_page("pending:spawn", SERVER, NOW)
+    assert actions(html) == ["stop"] and "Starting" in html and 'class="turtle"' in html
+
+
+def test_a_stopping_server_offers_nothing():
+    assert actions(server_page("pending:stop", SERVER, NOW)) == []
+
+
+def test_a_stopped_server_can_be_started_or_deleted_and_no_server_only_started():
+    assert actions(server_page("stopped", SERVER, NOW)) == ["start", "delete"]
+    html = server_page("stopped", {}, NOW)
+    assert actions(html) == ["start"] and "No server" in html and "Last activity" not in html
+
+
+def test_times_are_eastern_with_the_zone_and_summer_time():
+    assert when("2026-07-01T14:00:00Z", datetime(2026, 7, 4, 14, tzinfo=UTC)) == (
+        "3 days ago (2026-07-01 10:00 EDT)"
+    )
+    assert when(None, NOW) == "—"
+
+
+def test_the_landing_page_has_the_server_button_and_a_small_jupyterhub_link():
+    html = landing_user("j", "running", {}, {})
+    assert '<a class="button " href="/_assistant/server">Server</a>' in html
+    assert '<small><a href="/_assistant/hub">JupyterHub</a></small>' in html
+    assert 'class="button " href="/_assistant/hub"' not in html
+
+
+class FakeHTTP:
+    def __init__(self, error=None):
+        self.requests, self.error = [], error
+
+    async def fetch(self, req):
+        self.requests.append(req)
+        if self.error:
+            raise self.error
+        return SimpleNamespace(body=b"")
+
+
+def hub(error=None):
+    client = HubClient("http://hub/hub/api", "http://hub", "oc")
+    client.http = FakeHTTP(error)
+    return client
+
+
+async def test_stop_and_delete_call_the_hub_with_the_right_url_and_body():
+    client = hub()
+    await client.stop_server("j doe", "t")
+    await client.stop_server("j doe", "t", remove=True)
+    stop, delete = client.http.requests
+    assert stop.method == delete.method == "DELETE"
+    assert stop.url == "http://hub/hub/api/users/j%20doe/servers/oc" and stop.body is None
+    assert json.loads(delete.body) == {"remove": True}
+
+
+async def test_a_server_the_hub_does_not_know_counts_as_stopped():
+    from tornado.httpclient import HTTPClientError
+
+    await hub(HTTPClientError(404)).stop_server("j", "t", remove=True)
+    with pytest.raises(HubError):
+        await hub(HTTPClientError(403)).stop_server("j", "t", remove=True)
+
+
+class FakeHub:
+    server_name = "oc"
+
+    def __init__(self, error=None):
+        self.calls, self.error = [], error
+
+    async def start_server(self, name, token, options):
+        self.calls.append(("start", name, options))
+
+    async def stop_server(self, name, token, remove=False):
+        if self.error:
+            raise self.error
+        self.calls.append(("delete" if remove else "stop", name))
+
+
+def post(what, error=None):
+    shown = {}
+    handler = SimpleNamespace(
+        current_user={"name": "jdoe"},
+        user_name="jdoe",
+        user_token="t",
+        hub=FakeHub(error),
+        conf=SimpleNamespace(spawn_options={"profile": "p"}),
+        settings={"signin_cache": {("jdoe", "a"): 1, ("other", "a"): 1}},
+        get_body_argument=lambda name, default="": what,
+        redirect=lambda url: shown.update(redirect=url),
+        page=lambda title, body, code=200: shown.update(title=title, body=body, code=code),
+    )
+    return handler, shown
+
+
+async def test_each_action_reaches_the_hub_for_the_signed_in_user_only():
+    for what, call in (("start", ("start", "jdoe", {"profile": "p"})), ("stop", ("stop", "jdoe"))):
+        handler, shown = post(what)
+        await ServerPage.post(handler)
+        assert handler.hub.calls == [call] and shown == {"redirect": "/_assistant/server"}
+    handler, _ = post("delete")
+    await ServerPage.post(handler)
+    assert handler.hub.calls == [("delete", "jdoe")]
+    assert list(handler.settings["signin_cache"]) == [("other", "a")]
+
+
+async def test_an_unknown_action_is_refused():
+    handler, _ = post("reboot")
+    with pytest.raises(web.HTTPError) as e:
+        await ServerPage.post(handler)
+    assert e.value.status_code == 400 and handler.hub.calls == []
+
+
+async def test_a_delete_without_the_scope_says_to_sign_in_again():
+    handler, shown = post("delete", HubError(403, "Action is not authorized"))
+    await ServerPage.post(handler)
+    assert shown["code"] == 403 and "sign out and in again" in shown["body"]
+
+
+def test_a_cross_site_post_is_refused():
+    def check(headers):
+        request = SimpleNamespace(
+            headers=HTTPHeaders(headers), method="POST", host="a.example", protocol="https"
+        )
+        Base.check_xsrf_cookie(SimpleNamespace(request=request))
+
+    check({"Sec-Fetch-Site": "same-origin"})
+    for headers in ({"Sec-Fetch-Site": "cross-site"}, {"Origin": "https://evil.example"}, {}):
+        with pytest.raises(web.HTTPError) as e:
+            check(headers)
+        assert e.value.status_code == 403
+
+
+def logout_handler(signin, connections):
+    shown, calls = {}, []
+
+    class Hub:
+        async def server_api(self, name, token, path, method="GET", timeout=30, limited=True):
+            calls.append((name, path, method))
+
+    handler = SimpleNamespace(
+        current_user={"name": "jdoe"},
+        user_name="jdoe",
+        user_token="t",
+        hub=Hub(),
+        conf=SimpleNamespace(signin=signin, hub_url="https://hub.example"),
+        settings={
+            "signin_cache": {("jdoe", "a"): 1},
+            "connections": connections,
+            "signed_out": {},
+            "open_requests": {},
+        },
+        hub_auth=SimpleNamespace(clear_cookie=lambda h: None),
+        pop_state_cookie=lambda name: None,
+        _cookie=lambda name: (name, False),
+        end_open_requests=lambda: None,
+        set_secure_cookie=lambda *a, **k: None,
+        page=lambda title, body, code=200: shown.update(title=title),
+    )
+    return handler, calls, shown
+
+
+@pytest.mark.parametrize(
+    ("signin", "connections", "signed_out"),
+    [(True, {}, True), (False, {"github": object()}, True), (False, {}, False)],
+)
+async def test_logout_reaches_the_server_when_there_is_a_sign_in_or_a_connection(
+    signin, connections, signed_out
+):
+    handler, calls, shown = logout_handler(signin, connections)
+    await Logout.post(handler)
+    assert calls == ([("jdoe", "/assistant/auth/logout", "POST")] if signed_out else [])
+    assert shown["title"] == "Signed out" and handler.settings["signin_cache"] == {}
+    # The web UI's session on its own host name ends too.
+    assert "jdoe" in handler.settings["signed_out"]

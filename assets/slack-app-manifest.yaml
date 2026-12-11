@@ -1,0 +1,46 @@
+# Slack app manifest for "NSLS-II Assistant", the Slack connection of the OpenCode web assistant
+# (NSLS2/n2snassistant). Create it at https://api.slack.com/apps: Create New App, From a manifest,
+# choose the workspace, paste this file.
+#
+# Read only. One USER token per person, from the browser sign-in at the assistant's Connections page
+# (/_assistant/connections), kept by the token holder in that person's job. No bot user, no write scope,
+# no direct-message scope.
+#
+# PKCE and token rotation cannot be turned off again (PKCE only through Slack support). With PKCE on,
+# Slack expires refresh tokens after 30 days; the assistant's job ends within a day.
+#
+# NSLS-II's Slack is a workspace of an Enterprise Grid organization, and the assistant needs an
+# organization-wide token (org_deploy_enabled): the install page then offers "An organization" or
+# "A workspace", and only the organization is accepted by the router. The token reaches the
+# workspaces the app is added to, and some methods then need a team_id (see the README).
+#
+# The redirect URL is the router's callback on the published host name: replace
+# assistant.example.org with it, one entry per assistant (for example dev and production).
+display_information:
+  name: NSLS-II Assistant
+  description: Read-only Slack access for the NSLS-II OpenCode web assistant. User tokens only, no bot, no write scopes.
+  background_color: "#105c78"
+oauth_config:
+  redirect_urls:
+    - https://assistant.example.org/_assistant/slack/callback
+  pkce_enabled: true
+  scopes:
+    user:
+      - channels:read     # list public channels
+      - channels:history  # read public channels
+      - groups:read       # list private channels the person is in
+      - groups:history    # read private channels the person is in
+      - users:read        # look people up
+      - users:read.email  # look people up by e-mail
+      - search:read       # search.messages
+      - canvases:read     # canvases.getContent
+      - lists:read        # slackLists.items.list
+      - files:read        # download the attachment of a message
+      - usergroups:read   # turn a @group mention into its name
+      - pins:read         # pinned messages of a channel
+      - bookmarks:read    # bookmarks of a channel
+      - reactions:read    # who reacted to a message with what
+settings:
+  org_deploy_enabled: true
+  socket_mode_enabled: false
+  token_rotation_enabled: true

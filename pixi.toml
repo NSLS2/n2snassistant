@@ -1,0 +1,48 @@
+# Development environments. The package itself is installed with pip (or into
+# the JupyterHub server environment and Hub virtualenv by Ansible); this file
+# only gives a reproducible place to run the tests, the local end-to-end
+# harness (dev/) and the lint tools used by pre-commit.
+[workspace]
+requires-pixi = ">=0.82.1"
+channels = ["conda-forge"]
+description = "Development environments for n2snassistant"
+name = "n2snassistant"
+platforms = ["linux-64", "osx-arm64"]
+version = "0.0.35"
+
+[dependencies]
+python = ">=3.11,<3.13"
+tornado = ">=6.6"
+traitlets = ">=5"
+jupyter_server = ">=2.10,<3"
+jupyter-server-proxy = ">=4.1,<5"
+jupyterhub = ">=5,<6"
+pytest = ">=8"
+pytest-asyncio = ">=0.23"
+requests = "*"
+configurable-http-proxy = "*"
+
+[pypi-dependencies]
+n2snassistant = { path = ".", editable = true }
+
+[tasks]
+test = "pytest"
+e2e = "bash dev/run_e2e.sh"
+
+[feature.dev.dependencies]
+pre-commit = "*"
+nodejs = ">=22,<23"
+# Versions must match the rev: pins in .pre-commit-config.yaml where they
+# overlap, and are pinned so local and CI runs are identical.
+ruff = "==0.17.1"
+codespell = "==2.4.3"
+yamllint = "==1.38.0"
+zizmor = "==1.31.1"
+
+[feature.dev.tasks]
+lint = "pre-commit run --all-files"
+lint-files = "pre-commit run --files"
+
+[environments]
+default = { solve-group = "default" }
+dev = { features = ["dev"], solve-group = "default" }

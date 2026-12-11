@@ -1,0 +1,267 @@
+"""Forwarding HTTP (buffered or streamed, so server-sent events work) and
+WebSockets to the user's server through the Hub proxy, with the user's token.
+
+Modelled on jupyter-server-proxy's ProxyHandler, reduced to what the router
+needs: the target is always `{proxy_url}/user/<name>/<server>/opencode<path>`.
+"""
+
+from __future__ import annotations
+
+from tornado import httpclient, httputil, iostream, web, websocket
+from tornado.simple_httpclient import SimpleAsyncHTTPClient
+
+from ..urls import response_header, without_token_url
+
+HOP_BY_HOP = {
+    "proxy-connection",
+    "keep-alive",
+    "transfer-encoding",
+    "te",  # codespell:ignore te
+    "connection",
+    "trailer",
+    "upgrade",
+    "proxy-authorization",
+    "proxy-authenticate",
+}
+
+# Replies are relayed as they come; this is a ceiling, not a target.
+MAX_BODY = 1 << 31
+
+# The most of an HTML page held back to add the home link to; a larger page is
+# sent as it is, without the link, so one user's page cannot fill the router's memory.
+HOLD_MAX = 8 << 20
+# Unsent WebSocket bytes allowed per direction (one larger message still passes).
+PENDING_MAX = 64 << 20
+FRAME_COST = 1024
+
+
+def add_before_body_end(page: bytes, html: bytes) -> bytes:
+    """`html` inserted before the last </body>, or appended when there is none."""
+    at = page.lower().rfind(b"</body>")
+    return page + html if at < 0 else page[:at] + html + page[at:]
+
+
+class _Stream:
+    """Collects the backend's status line and headers, relays the body. With
+    `add_html`, an uncompressed HTML reply is held back (up to HOLD_MAX) and sent
+    whole with `add_html` added before </body>; anything else streams as usual."""
+
+    def __init__(self, handler: web.RequestHandler, add_html: bytes = b""):
+        self.handler = handler
+        self.add_html = add_html
+        self.held: list[bytes] | None = None
+        self.held_size = 0
+        self.gone = False
+        self.started = False
+        self.status = 200
+        self.reason = ""
+        self.headers = httputil.HTTPHeaders()
+
+    def header_cb(self, line: str):
+        line = line.rstrip("\r\n")
+        if not self.started:
+            start = httputil.parse_response_start_line(line)
+            self.status, self.reason = start.code, start.reason
+            self.started = True
+        elif line:
+            self.headers.parse_line(line)
+
+    def flush_headers(self):
+        h = self.handler
+        h.set_status(self.status, self.reason or None)
+        h.clear_header("Content-Type")
+        h.clear_header("Server")
+        for name, value in self.headers.get_all():
+            # A header from upstream (code in the sandbox) must not act on the
+            # router's own cookies and pages (urls.DROPPED_RESPONSE_HEADERS).
+            if name.lower() in HOP_BY_HOP or name.lower() == "content-length":
+                continue
+            value = response_header(name, value)
+            if value is not None:
+                h.set_header(name, value)
+
+    def body_cb(self, chunk: bytes):
+        if not getattr(self, "_headers_sent", False):
+            html = self.headers.get("Content-Type", "").lower().startswith("text/html")
+            plain = self.headers.get("Content-Encoding", "identity").lower() == "identity"
+            if self.add_html and html and plain:
+                self.held = []
+                # The page is changed: a validator of the original would let
+                # the browser reuse an old copy (a 304) without the addition.
+                for name in ("ETag", "Last-Modified", "Cache-Control"):
+                    if name in self.headers:
+                        del self.headers[name]
+                self.headers["Cache-Control"] = "no-store"
+            self.flush_headers()
+            self._headers_sent = True
+        if self.held is not None:
+            self.held_size += len(chunk)
+            if self.held_size <= HOLD_MAX:
+                self.held.append(chunk)
+                return None
+            # Too big to hold: what was held goes out as it is, then the rest streams.
+            chunk = b"".join(self.held) + chunk
+            self.held = None
+        self.handler.write(chunk)
+        return self._flushed(self.handler.flush())
+
+    async def _flushed(self, written):
+        """The client waits for this before it reads more, so the backend is read
+        only as fast as the browser takes the data (Tornado 6.6 and later await
+        a streaming callback). A browser that has gone ends the request to the
+        backend too; HTTPInputError is the one error Tornado closes the
+        connection for without logging a traceback."""
+        try:
+            await written
+        except iostream.StreamClosedError:
+            self.gone = True
+            raise httputil.HTTPInputError("the browser closed the connection") from None
+
+    def finish_held(self):
+        if self.held is not None:
+            self.handler.write(add_before_body_end(b"".join(self.held), self.add_html))
+
+
+def _forward_headers(request: httputil.HTTPServerRequest, token: str):
+    headers = httputil.HTTPHeaders()
+    for name, value in request.headers.get_all():
+        lower = name.lower()
+        # No cookies either way: the only cookies on this host are the
+        # router's own (nothing upstream may set one, see flush_headers), and
+        # the request is authenticated with the user's Hub token.
+        if lower in HOP_BY_HOP or lower in ("host", "authorization", "content-length", "cookie"):
+            continue
+        if lower == "referer":
+            value = without_token_url(value)
+        headers.add(name, value)
+    headers["Authorization"] = f"token {token}"
+    headers["X-Forwarded-For"] = request.remote_ip
+    headers["X-Forwarded-Proto"] = request.protocol
+    headers["X-Forwarded-Host"] = request.host
+    return headers
+
+
+async def proxy_http(
+    handler: web.RequestHandler,
+    url: str,
+    token: str,
+    *,
+    validate_cert: bool = True,
+    timeout: float = 24 * 3600,
+    add_html: bytes = b"",
+):
+    request = handler.request
+    body = request.body
+    if not body:
+        body = b"" if request.method in ("POST", "PUT", "PATCH") else None
+    stream = _Stream(handler, add_html)
+    client = SimpleAsyncHTTPClient(force_instance=True, max_body_size=MAX_BODY)
+    headers = _forward_headers(request, token)
+    if add_html:
+        # Uncompressed, so the HTML can be changed, and always the whole page:
+        # a 304 has no body to change and the browser would show its own copy.
+        headers["Accept-Encoding"] = "identity"
+        for name in ("If-None-Match", "If-Modified-Since"):
+            if name in headers:
+                del headers[name]
+    req = httpclient.HTTPRequest(
+        url,
+        method=request.method,
+        headers=headers,
+        body=body,
+        allow_nonstandard_methods=True,
+        follow_redirects=False,
+        decompress_response=False,
+        validate_cert=validate_cert,
+        connect_timeout=30,
+        request_timeout=timeout,
+        header_callback=stream.header_cb,
+        streaming_callback=stream.body_cb,
+    )
+    try:
+        await client.fetch(req, raise_error=False)
+    except httpclient.HTTPClientError as e:
+        if stream.gone:
+            # The browser left and the request to the backend was ended on purpose.
+            return
+        # 599: connection problems; a backend error status is not raised
+        # (raise_error=False) and has already been relayed.
+        if e.code == 599:
+            raise web.HTTPError(502, f"upstream unreachable: {e}") from None
+        raise
+    except (OSError, httpclient.HTTPError) as e:
+        raise web.HTTPError(502, f"upstream unreachable: {e}") from None
+    finally:
+        client.close()
+    if not getattr(stream, "_headers_sent", False):
+        # Empty body: headers were never flushed by body_cb.
+        stream.flush_headers()
+    stream.finish_held()
+    handler.finish()
+
+
+class WebSocketRelay:
+    """Relays one browser WebSocket to one backend WebSocket."""
+
+    def __init__(self, handler: websocket.WebSocketHandler):
+        self.handler = handler
+        self.backend: websocket.WebSocketClientConnection | None = None
+        # Bytes handed to each side and not yet written to its socket.
+        self.pending = {"browser": 0, "backend": 0}
+
+    def _forward(self, side: str, conn, message) -> None:
+        """Write `message` to `conn`, closing both ends when that side has more
+        than PENDING_MAX bytes unsent: a peer that stops reading would
+        otherwise make the router buffer without limit."""
+        # Every frame costs the router a future and a callback too, so an empty
+        # message counts as well.
+        size = len(message) + FRAME_COST
+        if self.pending[side] and self.pending[side] + size > PENDING_MAX:
+            self.handler.close(code=1009, reason="peer is not reading")
+            self.close()
+            return
+        self.pending[side] += size
+
+        def sent(fut):
+            self.pending[side] -= size
+            if not fut.cancelled():
+                fut.exception()  # a closed connection is handled by on_close
+
+        try:
+            conn.write_message(message, binary=isinstance(message, bytes)).add_done_callback(sent)
+        except websocket.WebSocketClosedError:
+            self.pending[side] -= size
+
+    async def connect(
+        self,
+        url: str,
+        token: str,
+        subprotocols,
+        validate_cert: bool = True,
+    ):
+        headers = _forward_headers(self.handler.request, token)
+        req = httpclient.HTTPRequest(url, headers=headers, validate_cert=validate_cert)
+
+        def on_message(message):
+            if message is None:
+                self.handler.close()
+            else:
+                self._forward("browser", self.handler, message)
+
+        self.backend = await websocket.websocket_connect(
+            req,
+            on_message_callback=on_message,
+            subprotocols=subprotocols,
+            ping_interval=30,
+            # Tornado holds a whole message in memory before passing it on.
+            max_message_size=PENDING_MAX,
+        )
+
+    def send(self, message):
+        if self.backend is not None:
+            self._forward("backend", self.backend, message)
+
+    def close(self):
+        if self.backend is not None:
+            self.backend.close()
+            self.backend = None

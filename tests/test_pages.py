@@ -1,0 +1,228 @@
+import json
+from types import SimpleNamespace
+
+from tornado import web
+
+from n2snassistant.router.connection_handlers import ConnectionsPage
+from n2snassistant.router.handlers import STARTING_SCRIPT, Base
+from n2snassistant.router.pages import (
+    DEFAULT_TEMPLATE,
+    QUOTES,
+    STARTING_BODY,
+    landing_public,
+    landing_user,
+    render,
+)
+
+PROVIDERS = {
+    "github": SimpleNamespace(name="github", title="GitHub", description="Read your repos."),
+    "m365": SimpleNamespace(name="m365", title="Microsoft 365", description="Mail."),
+}
+
+
+def test_every_marker_is_filled_once_and_the_body_is_not_searched_again():
+    out = render("<t>%%TITLE%%</t>|%%BODY%%|%%SCRIPT%%", "A & B", "<p>%%SCRIPT%%</p>", "<s/>")
+    assert out == "<t>A &amp; B</t>|<p>%%SCRIPT%%</p>|<s/>"
+
+
+def test_the_built_in_template_has_the_markers_and_the_icons():
+    out = render(DEFAULT_TEMPLATE, "Title", "<p>body</p>")
+    assert "%%" not in out and "<h1>Title</h1><p>body</p>" in out and "/icons/prod/" in out
+
+
+def test_the_public_landing_page_names_the_connections_and_offers_sign_in():
+    html = landing_public(PROVIDERS)
+    # Sign in ends on the landing page (/_assistant/signin), not in the web UI.
+    assert "GitHub and Microsoft 365" in html and 'href="/_assistant/signin"' in html
+    assert "/_assistant/open" not in html
+    assert "connections" not in landing_public({}).lower()
+
+
+def test_a_stopped_server_says_so_and_offers_connections():
+    html = landing_user("jdoe", "stopped", {}, PROVIDERS)
+    assert "Stopped" in html and "Connections" in html and "Assistant sign-in" not in html
+
+
+def test_a_running_server_shows_the_sign_in_but_not_the_connections():
+    status = {
+        "signin_required": True,
+        "signed_in": True,
+        "account": {"username": "jdoe@example.org"},
+        "connections": {"github": {"connected": True, "login": "<jdoe>"}},
+    }
+    html = landing_user("jdoe", "running", status, PROVIDERS)
+    assert "Signed in as jdoe@example.org" in html
+    assert "GitHub" not in html and "Connected as" not in html
+
+
+def test_a_connection_panel_has_one_button_per_action():
+    connected = ConnectionsPage.section(PROVIDERS["github"], {"connected": True, "login": "x"})
+    assert (
+        "Renew now" in connected and "Disconnect" in connected and "Connect GitHub" not in connected
+    )
+    assert "Connect GitHub" in ConnectionsPage.section(PROVIDERS["github"], {})
+
+
+def row(project):
+    return landing_user("j", "running", {"project_dir": project}, {})
+
+
+def profile(name, path, refused="", ro=(), rw=(), publish=(), host_port=()):
+    return {
+        "name": name,
+        "path": path,
+        "ro": list(ro),
+        "rw": list(rw),
+        "publish": list(publish),
+        "host_port": list(host_port),
+        "refused": refused,
+    }
+
+
+def test_a_server_from_before_profiles_shows_its_directory_and_no_switch():
+    # What a 0.0.20 server reports: no "profile", choices with a path and no name.
+    html = row(
+        {
+            "path": "~/Projects",
+            "note": "",
+            "choices": [{"path": "~/Projects", "refused": ""}, {"path": "~/x", "refused": ""}],
+        }
+    )
+    assert '<div class="project">~/Projects<small>Stop and start your server' in html
+    assert "<select" not in html
+
+
+def error_page(status, exc):
+    shown = {}
+    handler = SimpleNamespace(_reason=web.httputil.responses.get(status, "Unknown"))
+    handler.page = lambda title, body, code: shown.update(title=title, body=body, code=code)
+    Base.write_error(handler, status, exc_info=(type(exc), exc, None))
+    return shown
+
+
+def test_an_unexpected_exception_gives_the_error_page_not_its_details():
+    shown = error_page(500, KeyError("name"))
+    assert shown["code"] == 500 and "Internal Server Error" in shown["body"]
+    assert "name" not in shown["body"]
+
+
+def test_an_http_error_shows_its_message_with_its_arguments():
+    shown = error_page(400, web.HTTPError(400, "not %s", "allowed"))
+    assert "not allowed" in shown["body"]
+    assert "100%" in error_page(400, web.HTTPError(400, "100%"))["body"]
+
+
+def test_a_signed_in_user_opens_the_assistant_from_the_landing_page():
+    assert 'href="/_assistant/open"' in landing_user("j", "running", {}, {})
+
+
+def test_without_profiles_the_default_is_still_offered_with_a_hint():
+    html = row({"profile": "", "path": "~/assistant", "default_path": "~/assistant", "choices": []})
+    assert '<select name="profile">' in html
+    assert '<option value="default" selected>default (~/assistant)</option>' in html
+    assert "Add profiles in ~/.config/n2snassistant.json." in html
+
+
+def test_one_profile_still_offers_a_switch_to_the_default():
+    html = row(
+        {
+            "profile": "projects",
+            "path": "~/Projects",
+            "default_path": "~/assistant",
+            "choices": [profile("projects", "~/Projects")],
+        }
+    )
+    assert '<option value="projects" selected>projects (~/Projects)</option>' in html
+    assert '<option value="default">default (~/assistant)</option>' in html
+    assert "Add profiles" not in html
+
+
+def test_no_profile_shows_the_directory_and_a_refused_profile_is_noted():
+    html = row({"profile": "", "path": "~/assistant", "note": "", "choices": []})
+    assert (
+        '<th>Profile</th><td><div class="project">~/assistant</div></td>' in html
+        and "<select" not in html
+    )
+    bad = row(
+        {
+            "profile": "",
+            "path": "~/assistant",
+            "note": "",
+            "choices": [profile("keys", "", "~/.ssh is inside a dot-directory <x>")],
+        }
+    )
+    assert "Profile keys was refused: ~/.ssh is inside a dot-directory &lt;x&gt;" in bad
+    assert "<select" not in bad
+
+
+def test_one_profile_is_plain_text_with_its_mounts_and_ports():
+    html = row(
+        {
+            "profile": "xpd",
+            "path": "~/xpd",
+            "note": "",
+            "choices": [
+                profile(
+                    "xpd",
+                    "~/xpd",
+                    ro=["~/reference", "~/a"],
+                    rw=["~/s"],
+                    publish=["8888", "9000:8000"],
+                    host_port=["5432:15432"],
+                )
+            ],
+        }
+    )
+    assert '<div class="project">xpd (~/xpd)' in html and "<select" not in html
+    assert "Also mounted read-only: ~/reference, ~/a" in html
+    assert "Also mounted read-write: ~/s" in html
+    assert "Ports published from the sandbox: 8888, 9000:8000" in html
+    assert "Ports of this node opened into the sandbox: 5432:15432" in html
+
+
+def test_several_profiles_offer_a_switch_with_the_current_one_selected():
+    html = row(
+        {
+            "profile": "projects",
+            "path": "~/Projects",
+            "note": "",
+            "choices": [profile("assistant", "~/assistant"), profile("projects", "~/Projects")],
+        }
+    )
+    assert 'action="/_assistant/project"' in html and 'name="profile"' in html
+    assert '<option value="assistant">assistant (~/assistant)</option>' in html
+    assert '<option value="projects" selected>projects (~/Projects)</option>' in html
+    assert "stops OpenCode" in html
+
+
+def test_a_current_profile_that_is_no_longer_usable_is_offered_too():
+    html = row(
+        {
+            "profile": "old",
+            "path": "~/assistant",
+            "note": "",
+            "choices": [profile("projects", "~/Projects")],
+        }
+    )
+    assert '<option value="old" selected>old (~/assistant)</option>' in html
+    assert '<option value="projects">projects (~/Projects)</option>' in html
+
+
+def test_the_waiting_page_has_the_turtle_the_beam_the_sparkles_and_no_counter():
+    assert (
+        'class="turtle"' in STARTING_BODY
+        and "/icons/prod/web-app-manifest-512x512.png" in STARTING_BODY
+    )
+    assert STARTING_BODY.count("<path d=") == 16 and STARTING_BODY.count('class="spark') == 2
+    assert 'role="status"' in STARTING_BODY and 'aria-hidden="true"' in STARTING_BODY
+    assert "State:" not in STARTING_BODY and "State:" not in STARTING_SCRIPT
+
+
+def test_the_script_has_the_quotes_and_the_status_texts_and_the_built_in_page_has_the_style():
+    assert len(QUOTES) == 5 and json.dumps(QUOTES) in STARTING_SCRIPT
+    assert "%QUOTES%" not in STARTING_SCRIPT
+    assert (
+        "Waiting for a place on the cluster" in STARTING_SCRIPT
+        and "Almost ready" in STARTING_SCRIPT
+    )
+    assert "prefers-reduced-motion" in DEFAULT_TEMPLATE and "@keyframes lap" in DEFAULT_TEMPLATE

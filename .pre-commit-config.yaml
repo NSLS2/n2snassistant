@@ -1,0 +1,81 @@
+# Lint configuration shared by the NSLS-II repositories.
+# Tool versions for the local (pixi) hooks are pinned in pixi.toml
+# [feature.dev.dependencies]; upstream hooks are pinned by `rev:`.
+default_language_version:
+  node: 22.12.0
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
+      - id: check-added-large-files
+        args: [--enforce-all]
+
+  - repo: local
+    hooks:
+      - id: codespell
+        name: codespell (pixi dev)
+        language: system
+        entry: pixi run --frozen -e dev codespell
+        types: [text]
+      - id: yamllint
+        name: yamllint (pixi dev)
+        language: system
+        entry: pixi run --frozen -e dev yamllint
+        types: [yaml]
+      - id: ruff-check
+        name: ruff check (pixi dev)
+        language: system
+        entry: pixi run --frozen -e dev ruff check --force-exclude
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: ruff format (pixi dev)
+        language: system
+        entry: pixi run --frozen -e dev ruff format --force-exclude
+        types_or: [python, pyi]
+      # The repository is public: no internal hosts, address ranges or IDs.
+      # Compared with the deployed site files where they can be read (NSLS-II
+      # hosts); in CI only the host-name rule runs.
+      - id: check-site-facts
+        name: no site facts
+        language: system
+        entry: python3 scripts/check_site_facts.py
+        types: [text]
+        exclude: ^pixi\.lock$
+      - id: zizmor
+        name: zizmor (pixi dev)
+        language: system
+        entry: pixi run --frozen -e dev zizmor --config zizmor.yaml
+        files: '^\.github/workflows/.*\.ya?ml$'
+
+  - repo: https://github.com/igorshubovych/markdownlint-cli
+    rev: v0.49.1
+    hooks:
+      - id: markdownlint
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1
+    hooks:
+      - id: shellcheck
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+      # The hook above scans staged changes only. CI runs this copy on the
+      # whole history (every branch, merge commits against each parent):
+      #   pre-commit run gitleaks-history --hook-stage manual --all-files
+      - id: gitleaks
+        alias: gitleaks-history
+        name: Detect hardcoded secrets (whole history, CI)
+        stages: [manual]
+        always_run: true
+        pass_filenames: false
+        entry: gitleaks git --redact --verbose --log-opts="-m --all --full-history" .

@@ -1,0 +1,64 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "n2snassistant"
+version = "0.0.35"
+description = "OpenCode in the browser through JupyterHub: a Jupyter server extension for the user's server and a router service for the Hub host"
+readme = "README.md"
+license = "BSD-3-Clause"
+requires-python = ">=3.11"
+dependencies = [
+  "tornado>=6.6",
+  "traitlets>=5",
+]
+
+[project.optional-dependencies]
+# The user's Jupyter server (the single-user server environment).
+server = [
+  "jupyter_server>=2.10",
+  "jupyter-server-proxy>=4.2",
+]
+# The router on the Hub host (the JupyterHub virtualenv).
+router = [
+  "jupyterhub>=5.4.5",
+]
+test = [
+  "pytest>=8",
+  "pytest-asyncio>=0.23",
+  "requests",
+]
+
+[project.scripts]
+n2snassistant-router = "n2snassistant.router.app:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/n2snassistant"]
+
+# Enabling the server extension when the package is installed, the way
+# jupyter-server-proxy does it: jupyter_server reads jupyter_server_config.d/.
+[tool.hatch.build.targets.wheel.shared-data]
+"jupyter-config/jupyter_server_config.d" = "etc/jupyter/jupyter_server_config.d"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "dev"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S", "W"]
+ignore = [
+  "S101",  # assert in tests
+  "S603",  # subprocess without shell=True is the point
+  "S607",  # partial executable paths: the launcher is found on PATH on purpose
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "S108", "S311"]
+"dev/**" = ["S104", "S105", "S106", "S108", "S311"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

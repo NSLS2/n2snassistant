@@ -1,0 +1,25 @@
+# OS files
+.DS_Store
+
+# Editor files
+*.swp
+*~
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# pixi (the lock file IS committed; only the local envs are ignored)
+.pixi/
+
+# Tool caches
+.ruff_cache/
+
+# Local end-to-end harness state (database, cookie secrets, logs)
+/dev/.run/

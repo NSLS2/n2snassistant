@@ -1,0 +1,746 @@
+import asyncio
+import hashlib
+import time
+import urllib.parse
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+from jupyterhub.services.auth import HubOAuthCallbackHandler
+from tornado import httpclient, httputil, iostream, web
+from tornado.httpserver import HTTPServer
+from tornado.simple_httpclient import SimpleAsyncHTTPClient
+from tornado.testing import bind_unused_port
+
+from n2snassistant.router import proxy
+from n2snassistant.router.app import log_request
+from n2snassistant.router.connection_handlers import Callback
+from n2snassistant.router.handlers import (
+    Base,
+    Enter,
+    EntraCallback,
+    Landing,
+    OAuthCallback,
+    Open,
+    OpenCode,
+    Reserved,
+    ServerPage,
+    home_link,
+    local_path,
+)
+from n2snassistant.router.pages import DEFAULT_TEMPLATE
+from n2snassistant.router.proxy import (
+    FRAME_COST,
+    PENDING_MAX,
+    WebSocketRelay,
+    _Stream,
+    add_before_body_end,
+)
+from n2snassistant.urls import response_header, without_token
+
+
+class FakeHandler:
+    """Takes the data at once; `delivered` makes the browser slow or gone."""
+
+    def __init__(self, delivered=None):
+        self.out = b""
+        self.writes = []
+        self.headers = {}
+        self.delivered = delivered
+        self.finished = False
+        self.request = SimpleNamespace(
+            method="GET",
+            body=b"",
+            headers=httputil.HTTPHeaders(),
+            remote_ip="192.0.2.1",
+            protocol="https",
+            host="assistant.example",
+        )
+
+    def finish(self):
+        self.finished = True
+
+    def set_status(self, *_):
+        pass
+
+    def clear_header(self, _):
+        pass
+
+    def set_header(self, name, value):
+        self.headers[name] = value
+
+    add_header = set_header
+
+    def write(self, chunk):
+        self.out += chunk
+        self.writes.append(chunk)
+
+    def flush(self):
+        if self.delivered is not None:
+            return self.delivered
+        done = asyncio.get_running_loop().create_future()
+        done.set_result(None)
+        return done
+
+
+async def relay(headers, chunks, add_html=b"<a>home</a>", handler=None):
+    handler = handler or FakeHandler()
+    stream = _Stream(handler, add_html)
+    stream.header_cb("HTTP/1.1 200 OK\r\n")
+    for line in headers:
+        stream.header_cb(line + "\r\n")
+    for chunk in chunks:
+        waiting = stream.body_cb(chunk)
+        if waiting is not None:
+            await waiting
+    stream.finish_held()
+    return handler.out
+
+
+def test_the_link_goes_before_the_last_body_end_or_at_the_end():
+    assert add_before_body_end(b"<p>x</p></BODY></html>", b"L") == b"<p>x</p>L</BODY></html>"
+    assert add_before_body_end(b"<p>x</p>", b"L") == b"<p>x</p>L"
+
+
+async def test_an_html_page_in_pieces_gets_the_link_once():
+    out = await relay(["Content-Type: text/html"], [b"<body><p>", b"x</p></bo", b"dy>"])
+    assert out == b"<body><p>x</p><a>home</a></body>"
+
+
+async def test_a_changed_page_cannot_be_reused_from_the_browser_cache():
+    handler = FakeHandler()
+    stream = _Stream(handler, b"<a>home</a>")
+    stream.header_cb("HTTP/1.1 200 OK\r\n")
+    for line in (
+        "Content-Type: text/html",
+        'ETag: "abc"',
+        "Last-Modified: x",
+        "Cache-Control: max-age=60",
+    ):
+        stream.header_cb(line + "\r\n")
+    assert stream.body_cb(b"<body></body>") is None
+    assert "ETag" not in handler.headers and "Last-Modified" not in handler.headers
+    assert handler.headers["Cache-Control"] == "no-store"
+
+
+async def test_other_replies_stream_unchanged():
+    assert await relay(["Content-Type: application/json"], [b"{}"]) == b"{}"
+    gz = await relay(["Content-Type: text/html", "Content-Encoding: gzip"], [b"\x1f\x8b"])
+    assert gz == b"\x1f\x8b"
+    page = await relay(["Content-Type: text/html"], [b"<body></body>"], add_html=b"")
+    assert page == b"<body></body>"
+
+
+async def test_a_page_over_the_limit_is_sent_whole_without_the_link(monkeypatch):
+    monkeypatch.setattr(proxy, "HOLD_MAX", 10)
+    handler = FakeHandler()
+    stream = _Stream(handler, b"<a>home</a>")
+    stream.header_cb("HTTP/1.1 200 OK\r\n")
+    stream.header_cb("Content-Type: text/html\r\n")
+    assert stream.body_cb(b"<body>1234") is None and handler.out == b""
+    await stream.body_cb(b"56</body>")
+    assert handler.out == b"<body>123456</body>" and stream.held is None
+    await stream.body_cb(b"more")
+    stream.finish_held()
+    assert handler.out == b"<body>123456</body>more"
+
+
+async def test_a_page_at_the_limit_still_gets_the_link(monkeypatch):
+    monkeypatch.setattr(proxy, "HOLD_MAX", 13)
+    out = await relay(["Content-Type: text/html"], [b"<body>", b"</body>"])
+    assert out == b"<body><a>home</a></body>"
+
+
+async def test_the_backend_is_read_no_faster_than_the_browser_takes_the_data():
+    delivered = asyncio.get_running_loop().create_future()
+    handler = FakeHandler(delivered)
+    stream = _Stream(handler)
+    stream.header_cb("HTTP/1.1 200 OK\r\n")
+    waiting = asyncio.ensure_future(stream.body_cb(b"x" * 100))
+    await asyncio.sleep(0.01)
+    assert not waiting.done()
+    delivered.set_result(None)
+    await waiting
+
+
+async def test_a_browser_that_has_gone_ends_the_request_to_the_backend():
+    delivered = asyncio.get_running_loop().create_future()
+    delivered.set_exception(iostream.StreamClosedError())
+    stream = _Stream(FakeHandler(delivered))
+    stream.header_cb("HTTP/1.1 200 OK\r\n")
+    with pytest.raises(httputil.HTTPInputError):
+        await stream.body_cb(b"x")
+
+
+def test_the_home_link_is_a_plain_link_to_the_routers_own_host_name():
+    link = home_link("https://assistant.example.org", "j<doe>")
+    assert b"Signed in as j&lt;doe&gt;" in link
+    assert b'href="https://assistant.example.org/"' in link and b"<script" not in link
+    assert b'">Home</a>' in link
+    assert b'href="https://assistant.example.org/_assistant/connections"' in link
+
+
+@pytest.fixture
+async def streaming_backend():
+    """A server that sends eight chunks of 70 kB, each flushed at once."""
+
+    class Chunks(web.RequestHandler):
+        async def get(self):
+            for _ in range(8):
+                self.write(b"x" * 70000)
+                await self.flush()
+
+    sock, port = bind_unused_port()
+    server = HTTPServer(web.Application([("/", Chunks)]))
+    server.add_sockets([sock])
+    yield f"http://127.0.0.1:{port}/"
+    server.stop()
+
+
+def stream_through(url, handler):
+    stream = _Stream(handler)
+    client = SimpleAsyncHTTPClient(force_instance=True)
+    request = httpclient.HTTPRequest(
+        url,
+        header_callback=stream.header_cb,
+        streaming_callback=stream.body_cb,
+        request_timeout=10,
+    )
+    return client, asyncio.ensure_future(client.fetch(request, raise_error=False))
+
+
+async def test_the_real_client_waits_for_the_browser_before_it_reads_more(streaming_backend):
+    gate = asyncio.get_running_loop().create_future()
+    handler = FakeHandler(gate)
+    client, fetch = stream_through(streaming_backend, handler)
+    try:
+        await asyncio.sleep(0.3)
+        assert len(handler.writes) == 1 and not fetch.done()
+        gate.set_result(None)
+        await fetch
+        assert len(handler.out) == 8 * 70000
+    finally:
+        client.close()
+
+
+async def test_a_browser_that_has_gone_ends_the_proxied_request_quietly(streaming_backend):
+    gone = asyncio.get_running_loop().create_future()
+    gone.set_exception(iostream.StreamClosedError())
+    handler = FakeHandler(gone)
+    await asyncio.wait_for(proxy.proxy_http(handler, streaming_backend, "tok"), 10)
+    assert len(handler.writes) == 1
+
+
+@pytest.mark.parametrize(
+    ("url", "kept"),
+    [
+        ("/", True),
+        ("/?assistant=open", True),
+        ("/_assistant/connections", True),
+        ("//attacker.example/", False),
+        ("/\\attacker.example/", False),
+        ("https://attacker.example/", False),
+        ("/a\r\nSet-Cookie: x=1", False),
+    ],
+)
+def test_the_hub_sign_in_returns_only_to_a_local_path(url, kept):
+    assert local_path(url) == (url if kept else "/")
+
+
+def test_the_oauth_callback_never_redirects_off_the_host():
+    sent = []
+    handler = object.__new__(OAuthCallback)
+    with mock.patch.object(
+        HubOAuthCallbackHandler, "redirect", lambda self, url, *a, **k: sent.append(url)
+    ):
+        OAuthCallback.redirect(handler, "//attacker.example/")
+    assert sent == ["/"]
+
+
+def test_the_access_log_leaves_out_the_query(caplog):
+    # What Tornado's default access log would print: the URI with its query.
+    uri = "/_assistant/slack/callback?code=SECRETCODE&state=SECRETSTATE"
+    request = SimpleNamespace(
+        method="GET",
+        uri=uri,
+        path=uri.split("?")[0],
+        remote_ip="192.0.2.1",
+        request_time=lambda: 0.01,
+    )
+    handler = SimpleNamespace(get_status=lambda: 302, request=request)
+    with caplog.at_level("INFO", logger="tornado.access"):
+        log_request(handler)
+    assert "/_assistant/slack/callback" in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+class StalledPeer:
+    """A WebSocket whose writes are never sent on (a reader that stopped reading)."""
+
+    def __init__(self):
+        self.closed = None
+
+    def write_message(self, message, binary=False):
+        return asyncio.get_running_loop().create_future()
+
+    def close(self, code=None, reason=None):
+        self.closed = code
+
+
+async def test_a_websocket_peer_that_stops_reading_is_closed():
+    browser = StalledPeer()
+    relay = WebSocketRelay(browser)
+    chunk = b"x" * (1 << 20)
+    for _ in range(PENDING_MAX // (len(chunk) + FRAME_COST)):
+        relay._forward("browser", browser, chunk)
+    assert browser.closed is None
+    relay._forward("browser", browser, chunk)
+    assert browser.closed == 1009
+
+
+async def test_a_large_single_websocket_message_still_passes():
+    browser = StalledPeer()
+    relay = WebSocketRelay(browser)
+    relay._forward("browser", browser, b"x" * (PENDING_MAX + 1))
+    assert browser.closed is None
+
+
+async def test_empty_websocket_messages_count_towards_the_limit():
+    browser = StalledPeer()
+    relay = WebSocketRelay(browser)
+    for _ in range(PENDING_MAX // FRAME_COST + 1):
+        relay._forward("browser", browser, b"")
+        if browser.closed:
+            break
+    assert browser.closed == 1009
+
+
+@pytest.mark.parametrize(
+    ("query", "kept"),
+    [
+        ("", ""),
+        ("token=abc", ""),
+        ("a=1&token=abc&b=2", "a=1&b=2"),
+        ("TOKEN=abc&%74oken=def&token&a=1", "a=1"),
+        ("tokens=1&x_token=2", "tokens=1&x_token=2"),
+    ],
+)
+def test_a_token_in_the_url_is_not_passed_on(query, kept):
+    assert without_token(query) == kept
+
+
+def test_error_logs_name_the_path_only(caplog):
+    handler = object.__new__(OAuthCallback)
+    handler.request = SimpleNamespace(
+        method="GET",
+        path="/_assistant/oauth_callback",
+        uri="/_assistant/oauth_callback?code=SECRETCODE&state=SECRETSTATE",
+        remote_ip="192.0.2.1",
+    )
+    with caplog.at_level("WARNING"):
+        handler.log_exception(web.HTTPError, web.HTTPError(403, "state does not match"), None)
+        try:
+            raise ValueError("boom")
+        except ValueError as e:
+            handler.log_exception(ValueError, e, e.__traceback__)
+    assert "/_assistant/oauth_callback" in caplog.text and "SECRET" not in caplog.text
+
+
+def test_a_token_in_the_referer_is_not_passed_on():
+    request = SimpleNamespace(
+        headers=httputil.HTTPHeaders(
+            {"Referer": "https://assistant.example/?token=hubtoken&x=1#top"}
+        ),
+        remote_ip="192.0.2.1",
+        protocol="https",
+        host="assistant.example",
+    )
+    headers = proxy._forward_headers(request, "user-token")
+    assert headers["Referer"] == "https://assistant.example/?x=1#top"
+
+
+def test_router_pages_cannot_be_framed():
+    shown = {}
+    handler = SimpleNamespace(
+        callback_page=False,
+        conf=SimpleNamespace(page_template=DEFAULT_TEMPLATE),
+        set_status=lambda s: None,
+        set_header=lambda k, v: shown.__setitem__(k, v),
+        finish=lambda body: None,
+    )
+    Base.page(handler, "t", "<p>x</p>")
+    assert shown["Content-Security-Policy"] == "frame-ancestors 'none'"
+    assert shown["X-Frame-Options"] == "DENY"
+    assert shown["Referrer-Policy"] == "same-origin"
+
+
+@pytest.mark.parametrize("cls", [Landing, OpenCode])
+async def test_only_sw_js_may_become_a_service_worker(cls):
+    handler = object.__new__(cls)
+    handler.request = SimpleNamespace(method="GET", uri="/", headers={"Service-Worker": "script"})
+    handler.hub_auth = SimpleNamespace(get_user=lambda h, sync=True: asyncio.sleep(0))
+    with pytest.raises(web.HTTPError) as e:
+        await cls.prepare(handler)
+    assert e.value.status_code == 403
+
+
+def test_no_cookies_go_upstream():
+    request = SimpleNamespace(
+        headers=httputil.HTTPHeaders({"Cookie": "__Host-assistant-signin=x; other=y"}),
+        remote_ip="192.0.2.1",
+        protocol="https",
+        host="assistant.example",
+    )
+    assert "Cookie" not in proxy._forward_headers(request, "user-token")
+
+
+def test_upstream_cannot_set_a_cookie():
+    set_headers = []
+    handler = SimpleNamespace(
+        set_status=lambda *a: None,
+        clear_header=lambda name: None,
+        set_header=lambda k, v: set_headers.append(k),
+        add_header=lambda k, v: set_headers.append(k),
+    )
+    stream = SimpleNamespace(
+        handler=handler,
+        status=200,
+        reason="OK",
+        headers=httputil.HTTPHeaders(
+            {"Content-Type": "text/plain", "Set-Cookie": "__Host-assistant-signin=evil; Path=/"}
+        ),
+    )
+    _Stream.flush_headers(stream)
+    assert set_headers == ["Content-Type"]
+
+
+@pytest.mark.parametrize(
+    ("protocol", "name"), [("https", "__Host-assistant-slack"), ("http", "assistant-slack")]
+)
+def test_state_cookies_are_host_cookies_on_https(protocol, name):
+    sent = {}
+    handler = object.__new__(Base)
+    handler.request = SimpleNamespace(protocol=protocol)
+    handler.set_secure_cookie = lambda n, v, **kw: sent.update(name=n, **kw)
+    Base.set_state_cookie(handler, "assistant-slack", "{}")
+    assert sent["name"] == name and sent["path"] == "/" and sent["secure"] == (protocol == "https")
+
+
+def test_the_hub_sign_in_cookie_is_a_host_cookie():
+    from jupyterhub.services.auth import HubOAuth
+
+    auth = HubOAuth(api_token="x", cookie_host_prefix_enabled=True)
+    assert auth.cookie_name.startswith("__Host-") and auth.cookie_path == "/"
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "kept"),
+    [
+        ("Set-Cookie", "a=1", None),
+        ("Clear-Site-Data", '"cookies"', None),
+        ("NEL", "{}", None),
+        ("Report-To", "{}", None),
+        ("Reporting-Endpoints", 'a="https://x.example/"', None),
+        ("Service-Worker-Allowed", "/", None),
+        ("Content-Security-Policy-Report-Only", "style-src 'none'", None),
+        (
+            "Content-Security-Policy",
+            "default-src 'self'; report-uri /_assistant/server?action=stop; report-to a",
+            "default-src 'self'",
+        ),
+        ("Content-Security-Policy", "report-uri /x", None),
+        ("Content-Type", "text/html", "text/html"),
+    ],
+)
+def test_upstream_headers_that_reach_beyond_the_page_are_dropped(name, value, kept):
+    assert response_header(name, value) == kept
+
+
+async def test_a_control_takes_a_form_post_only():
+    handler = object.__new__(ServerPage)
+    handler.request = SimpleNamespace(
+        method="POST",
+        uri="/_assistant/server",
+        headers={"Content-Type": "application/csp-report", "Sec-Fetch-Site": "same-origin"},
+    )
+    handler.hub_auth = SimpleNamespace(get_user=lambda h, sync=True: asyncio.sleep(0))
+    with pytest.raises(web.HTTPError) as e:
+        await Base.prepare(handler)
+    assert e.value.status_code == 415
+    handler.request.headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+    await Base.prepare(handler)
+
+
+def test_csp_report_directives_are_dropped_from_every_policy():
+    value = "default-src 'self', script-src 'self'; report-uri /_assistant/logout"
+    assert (
+        response_header("Content-Security-Policy", value) == "default-src 'self', script-src 'self'"
+    )
+
+
+@pytest.mark.parametrize(
+    ("callback", "sandboxed"), [(EntraCallback, True), (Callback, True), (ServerPage, False)]
+)
+def test_a_callback_page_has_an_opaque_origin(callback, sandboxed):
+    # The page that opened the sign-in window must not read a code from its URL.
+    shown = {}
+    handler = SimpleNamespace(
+        callback_page=callback.callback_page,
+        conf=SimpleNamespace(page_template=DEFAULT_TEMPLATE),
+        set_status=lambda s: None,
+        set_header=lambda k, v: shown.__setitem__(k, v),
+        finish=lambda body: None,
+    )
+    Base.page(handler, "Sign-in mismatch", "<p>x</p>", 403)
+    csp = shown["Content-Security-Policy"]
+    assert csp.startswith("sandbox") is sandboxed and "frame-ancestors 'none'" in csp
+
+
+async def test_an_unknown_assistant_path_is_a_sandboxed_404():
+    assert Reserved.callback_page is True
+    with pytest.raises(web.HTTPError) as e:
+        await Reserved.prepare(object.__new__(Reserved))
+    assert e.value.status_code == 404
+
+
+@pytest.mark.parametrize("cls", [Base, OAuthCallback])
+async def test_the_hub_is_asked_about_a_token_without_blocking(cls):
+    asked = []
+
+    async def get_user(handler, sync=True):
+        asked.append(sync)
+
+    handler = SimpleNamespace(
+        hub_auth=SimpleNamespace(get_user=get_user),
+        request=SimpleNamespace(method="GET", uri="/", headers={}),
+        form_posts_only=True,
+    )
+    await cls.prepare(handler)
+    assert asked == [False]
+
+
+async def test_a_cookie_request_that_changes_something_is_checked_here_too():
+    # JupyterHub 5.0 to 5.4.4 never called check_xsrf_cookie for no-cors requests.
+    handler = object.__new__(ServerPage)
+    handler.request = SimpleNamespace(
+        method="POST",
+        uri="/_assistant/server",
+        headers={
+            "Sec-Fetch-Site": "same-site",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        host="assistant.example",
+        protocol="https",
+    )
+    handler.hub_auth = SimpleNamespace(get_user=lambda h, sync=True: asyncio.sleep(0))
+    with pytest.raises(web.HTTPError) as e:
+        await Base.prepare(handler)
+    assert e.value.status_code == 403
+
+
+def test_a_forged_log_line_stays_on_one_line(caplog):
+    handler = object.__new__(OAuthCallback)
+    handler.request = SimpleNamespace(
+        method="GET", path="/_assistant/oauth_callback", remote_ip="192.0.2.1"
+    )
+    with caplog.at_level("WARNING"):
+        handler.log_exception(
+            web.HTTPError,
+            web.HTTPError(400, "oauth error: x\nINFO sign-in complete for root"),
+            None,
+        )
+    assert len(caplog.records) == 1 and "\n" not in caplog.records[0].getMessage()
+
+
+async def test_a_long_url_is_not_kept_for_a_signed_out_user():
+    handler = object.__new__(ServerPage)
+    handler.request = SimpleNamespace(method="GET", uri="/" + "x" * 3000, headers={})
+    handler.hub_auth = SimpleNamespace(get_user=lambda h, sync=True: asyncio.sleep(0))
+    with pytest.raises(web.HTTPError) as e:
+        await Base.prepare(handler)
+    assert e.value.status_code == 414
+
+
+def ui_handler(cookie, model, signed_out=None):
+    handler = object.__new__(OpenCode)
+    handler.request = SimpleNamespace(protocol="https")
+    handler.get_secure_cookie = lambda name, max_age_days=None: (
+        cookie if name == "__Host-assistant-ui" else None
+    )
+
+    async def user_for_token(token, sync=True):
+        return model
+
+    handler.application = SimpleNamespace(
+        settings={
+            "started": 0,
+            "signed_out": signed_out or {},
+            "hub_auth": SimpleNamespace(
+                user_for_token=user_for_token,
+                access_scopes={"access:services!service=assistant"},
+                check_scopes=lambda required, m: required & set(m["scopes"]),
+            ),
+        }
+    )
+    return handler
+
+
+ALLOWED = {"name": "jdoe", "scopes": ["access:services!service=assistant"]}
+
+
+@pytest.mark.parametrize(
+    ("cookie", "model", "signed_out", "kept"),
+    [
+        (b'{"user": "jdoe", "token": "t", "at": 100}', ALLOWED, {}, True),
+        (None, ALLOWED, {}, False),
+        (b"not json", ALLOWED, {}, False),
+        (b'{"user": "jdoe", "token": "t", "at": 100}', None, {}, False),
+        (b'{"user": "jdoe", "token": "t", "at": 100}', {**ALLOWED, "name": "jroe"}, {}, False),
+        (b'{"user": "jdoe", "token": "t", "at": 100}', {**ALLOWED, "scopes": []}, {}, False),
+        (b'{"user": "jdoe", "token": "t", "at": 100}', ALLOWED, {"jdoe": 200}, False),
+        # minted before this router started
+        (b'{"user": "jdoe", "token": "t", "at": -1}', ALLOWED, {}, False),
+    ],
+)
+async def test_the_web_ui_session_is_the_users_only_while_it_holds(cookie, model, signed_out, kept):
+    session = await OpenCode.session(ui_handler(cookie, model, signed_out))
+    assert (session == ("jdoe", "t")) is kept
+
+
+def enter_handler(ticket, nonce, tickets):
+    sent = {}
+    handler = object.__new__(Enter)
+    handler.request = SimpleNamespace(protocol="https")
+    handler.application = SimpleNamespace(
+        settings={
+            "assistant": SimpleNamespace(public_url="https://assistant.example.org"),
+            "tickets": tickets,
+        }
+    )
+    handler.get_argument = lambda name, default="": {"ticket": ticket}.get(name, default)
+    handler.get_secure_cookie = lambda name, max_age_days=None: nonce
+    handler.clear_cookie = lambda *a, **k: None
+    handler.set_secure_cookie = lambda name, value, **kw: sent.update(cookie=name)
+    handler.set_header = lambda k, v: None
+    handler.redirect = lambda url: sent.update(to=url)
+    Enter.get(handler)
+    return sent
+
+
+def test_a_ticket_works_once_only_in_the_browser_that_asked_for_it():
+    bind = hashlib.sha256(b"n0nce").hexdigest()
+
+    def tickets():
+        return {
+            "good": ("jdoe", "t", "/x", time.monotonic() + 60, bind, 100.0),
+            "old": ("jdoe", "t", "/x", time.monotonic() - 1, bind, 100.0),
+        }
+
+    shared = tickets()
+    sent = enter_handler("good", b"n0nce", shared)
+    assert sent == {"cookie": "__Host-assistant-ui", "to": "/x"}
+    # Again, expired, or in another browser (no nonce, or another one): refused.
+    for ticket, nonce, store in (
+        ("good", b"n0nce", shared),
+        ("old", b"n0nce", tickets()),
+        ("good", None, tickets()),
+        ("good", b"other", tickets()),
+    ):
+        sent = enter_handler(ticket, nonce, store)
+        assert sent == {"to": "https://assistant.example.org/"}
+
+
+def test_a_hand_off_starts_on_the_web_ui_host_with_a_nonce():
+    sent = enter_handler("", None, {})
+    assert sent["cookie"] == "__Host-assistant-ui-nonce"
+    to = urllib.parse.urlparse(sent["to"])
+    query = urllib.parse.parse_qs(to.query)
+    assert to.netloc == "assistant.example.org" and to.path == "/_assistant/open"
+    assert query["next"] == ["/"] and len(query["bind"][0]) == 64
+
+
+@pytest.mark.parametrize("cls", [ServerPage, OAuthCallback])
+async def test_the_routers_host_name_takes_no_websocket(cls):
+    # JupyterHub reads ?token= on a WebSocket handshake whatever allow_token_in_url says.
+    handler = object.__new__(cls)
+    handler.request = SimpleNamespace(
+        method="GET", uri="/", headers={"Sec-Fetch-Mode": "websocket"}
+    )
+    handler.hub_auth = SimpleNamespace(get_user=lambda h, sync=True: asyncio.sleep(0))
+    with pytest.raises(web.HTTPError) as e:
+        await cls.prepare(handler)
+    assert e.value.status_code == 400
+
+
+async def test_after_sign_out_open_asks_instead_of_signing_in():
+    shown = {}
+    handler = object.__new__(Open)
+    handler.signed_out_here = lambda: True
+    handler.signed_out_page = lambda next_url="": shown.update(next=next_url)
+    handler.get_argument = lambda name, default="": {"next": "/x"}.get(name, default)
+    handler.ensure_ready = lambda: pytest.fail("no sign-in after Sign out")
+    handler._current_user = {"name": "jdoe"}
+    await Open.get.__wrapped__(handler)
+    assert shown == {"next": "/x"}
+
+
+@pytest.mark.parametrize(("status", "kept"), [(101, True), (400, False), (200, False)])
+def test_a_request_is_kept_for_sign_out_only_while_it_is_open(status, kept):
+    handler = object.__new__(OpenCode)
+    handler.user_name = "jdoe"
+    handler.get_status = lambda: status
+    handler.application = SimpleNamespace(settings={"open_requests": {"jdoe": {handler}}})
+    handler.on_finish()
+    assert (handler in handler.settings["open_requests"]["jdoe"]) is kept
+
+
+def test_a_websocket_closed_before_open_finished_is_cleaned_up():
+    closed = []
+    handler = object.__new__(OpenCode)
+    handler.user_name = "jdoe"
+    handler.relay = SimpleNamespace(close=lambda: closed.append("relay"))
+    handler.application = SimpleNamespace(settings={"open_requests": {"jdoe": {handler}}})
+    handler.on_connection_close = lambda: None
+    handler.on_ws_connection_close(1006, "")
+    assert closed == ["relay"] and handler not in handler.settings["open_requests"]["jdoe"]
+
+
+def test_sign_out_marks_a_waiting_request_ended_and_closes_its_relay():
+    closed = []
+    handler = object.__new__(OpenCode)
+    handler.relay = SimpleNamespace(close=lambda: closed.append("relay"))
+    handler.ws_connection = None
+    handler.request = SimpleNamespace(
+        connection=SimpleNamespace(close=lambda: closed.append("conn"))
+    )
+    handler.end()
+    assert handler.ended and closed == ["relay", "conn"]
+
+
+@pytest.mark.parametrize("cls", [EntraCallback, Callback])
+async def test_a_callback_after_sign_out_asks_instead(cls):
+    shown = {}
+    handler = object.__new__(cls)
+    handler.pop_state_cookie = lambda name: b'{"state": "s", "user": "jdoe"}'
+    handler.signed_out_here = lambda: True
+    handler.redirect = lambda url: shown.update(to=url)
+    handler._current_user = {"name": "jdoe"}
+    args = ("github",) if cls is Callback else ()
+    await cls.get.__wrapped__(handler, *args)
+    # Asked on the unsandboxed Sign in page, without the code in the address.
+    assert shown == {"to": "/_assistant/signin"}
+
+
+@pytest.mark.parametrize(
+    ("signed_out", "again", "cookie", "asks"),
+    [(200, 0, None, True), (200, 300, None, False), (0, 0, b"1", True), (0, 0, None, False)],
+)
+def test_the_router_remembers_a_sign_out_for_every_browser(signed_out, again, cookie, asks):
+    handler = object.__new__(ServerPage)
+    handler._current_user = {"name": "jdoe"}
+    handler.request = SimpleNamespace(protocol="https")
+    handler.application = SimpleNamespace(
+        settings={"signed_out": {"jdoe": signed_out}, "signin_again": {"jdoe": again}}
+    )
+    handler.get_secure_cookie = lambda name, max_age_days=None: cookie
+    assert handler.signed_out_here() is asks

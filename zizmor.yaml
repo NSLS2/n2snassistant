@@ -1,0 +1,6 @@
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # Version tags are allowed for GitHub-maintained actions
+        actions/*: ref-pin
