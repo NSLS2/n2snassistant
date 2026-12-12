@@ -152,7 +152,7 @@ def main() -> int:
     check(
         "the starting page has the icon, the steps and the status line, and nothing moves",
         'class="starting-icon"' in r.text
-        and 'id="step-queue" class="now"' in r.text
+        and 'id="step-start" class="now" aria-current="step"' in r.text
         and 'id="msg"' in r.text
         and "@keyframes" not in r.text
         and "State:" not in r.text,

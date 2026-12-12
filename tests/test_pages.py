@@ -210,8 +210,8 @@ def test_a_current_profile_that_is_no_longer_usable_is_offered_too():
 
 def test_the_waiting_page_is_still_with_the_steps_and_no_counter():
     assert '<img class="starting-icon"' in STARTING_BODY
-    assert [f'id="step-{n}"' in STARTING_BODY for n in ("queue", "start", "open")] == [True] * 3
-    assert 'id="step-queue" class="now"' in STARTING_BODY
+    assert [f'id="step-{n}"' in STARTING_BODY for n in ("start", "open")] == [True] * 2
+    assert 'id="step-start" class="now" aria-current="step"' in STARTING_BODY
     assert 'role="status"' in STARTING_BODY and 'aria-hidden="true"' in STARTING_BODY
     assert "<svg" not in STARTING_BODY and "State:" not in STARTING_BODY
     assert "State:" not in STARTING_SCRIPT
@@ -225,7 +225,6 @@ def test_nothing_on_the_waiting_page_moves():
 def test_the_script_has_the_quotes_and_follows_the_steps():
     assert len(QUOTES) >= 5 and json.dumps(QUOTES) in STARTING_SCRIPT
     assert "%QUOTES%" not in STARTING_SCRIPT
-    assert (
-        "at('open')" in STARTING_SCRIPT and "'pending:spawn' ? 'queue' : 'start'" in STARTING_SCRIPT
-    )
+    assert "at('open')" in STARTING_SCRIPT and "aria-current" in STARTING_SCRIPT
+    assert "pending:stop" in STARTING_SCRIPT
     assert ".steps li.done" in DEFAULT_TEMPLATE

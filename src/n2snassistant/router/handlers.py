@@ -1129,14 +1129,21 @@ STARTING_SCRIPT = """
     quote.textContent = next();
     setInterval(function () { quote.textContent = next(); }, 8000);
   }
-  // The steps: queued at Slurm, then the server starting, then the web UI.
-  var steps = ['queue', 'start', 'open'];
+  // The steps (the Hub's own states: starting, then running), marked for
+  // screen readers too; a change of phase is announced in the status line.
+  var steps = ['start', 'open'], phase = 'start';
+  var msg = document.getElementById('msg');
+  function say(text) { if (msg && msg.textContent !== text) { msg.textContent = text; } }
   function at(step) {
     var reached = steps.indexOf(step);
     steps.forEach(function (name, i) {
       var li = document.getElementById('step-' + name);
-      if (li) { li.className = i < reached ? 'done' : (i === reached ? 'now' : ''); }
+      if (!li) { return; }
+      li.className = i < reached ? 'done' : (i === reached ? 'now' : '');
+      if (i === reached) { li.setAttribute('aria-current', 'step'); }
+      else { li.removeAttribute('aria-current'); }
     });
+    phase = step;
   }
   function poll() {
     fetch('/_assistant/status', {credentials: 'same-origin'})
@@ -1145,17 +1152,15 @@ STARTING_SCRIPT = """
       // running: open the assistant; stopped (a server that was stopping when
       // the page was made): reload, which starts a new one.
       if (s.server === 'running' || s.server === 'stopped') {
-        at('open');
+        if (phase !== 'open') { at('open'); say('Your server is ready; opening the assistant.'); }
         location.reload();
         return;
       }
-      at(s.server === 'pending:spawn' ? 'queue' : 'start');
-      if (Date.now() - started > 300000) {
-        var msg = document.getElementById('msg');
-        if (msg) {
-          msg.textContent = 'This is taking longer than usual: the cluster is busy, and ' +
-                            'your request is still in the queue.';
-        }
+      if (s.server === 'pending:stop') {
+        say('Your previous server is still stopping; a new one starts right after.');
+      } else if (s.server === 'pending:spawn' && Date.now() - started > 300000) {
+        say('This is taking longer than usual: the cluster is busy, and your request ' +
+            'is still in the queue.');
       }
       setTimeout(poll, 2000);
     }).catch(function () { setTimeout(poll, 5000); });

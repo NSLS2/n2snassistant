@@ -30,12 +30,13 @@ QUOTES = [
     "Calibrating the sense of humour. Results inconclusive.",
     "Don't panic. It's mostly harmless.",
 ]
+# The Hub reports one state for the whole start (queued at Slurm and starting
+# up alike), then "running": a step for each.
 STEPS = [
-    ("queue", "Waiting for a place on the cluster"),
-    ("start", "Starting your server"),
+    ("start", "Starting your server on the cluster"),
     ("open", "Opening the assistant"),
 ]
-NOW = ' class="now"'
+NOW = ' class="now" aria-current="step"'
 STARTING_BODY = (
     '<div class="starting">'
     '<img class="starting-icon" src="/icons/prod/web-app-manifest-192x192.png" alt="" '
