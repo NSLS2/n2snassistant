@@ -329,18 +329,18 @@ class names of the BNL web template: `button` (`reversed`, `alt2`), `boxed`
 (`alt1`, `alt3`, `warn`), plus `panel`, `actions` and a `status` table. An error
 from Tornado (403, 404, 500) is shown in the same template.
 
-The waiting page (the server is starting) shows the assistant's icon, the NSLS-II
-turtle, with a lime bunch going round its ring, two twinkling AI sparkles and a
-blinking cursor in its `>_` mark, a status line from the Hub's state ("Waiting
-for a place on the cluster…", then "Almost ready…", and after 5 minutes a note
-that the cluster may be busy) and one of five jokes, changing every 6 seconds.
-It is a few lines of inline SVG and CSS (`STARTING_BODY` and `STARTING_CSS` in
-`router/pages.py`; the ring's geometry is measured on the 512 px icon), with no
-animation library. The built-in template carries the CSS; a site template needs
-the same rules (the NSLS-II one has them in its `assistant.css`). With "reduce
-motion" set, nothing spins: the beam pulses and the jokes change every 12
-seconds without a fade. `dev/e2e_page/` has
-a minimal template and static directory for the end-to-end run.
+The waiting page (the server is starting) shows the assistant's icon, a status
+line, the steps (starting the server on the cluster, then opening the
+assistant: the Hub reports one state for the whole start), the one under way in
+bold and marked with `aria-current`, the finished one ticked, and a
+light-hearted line that changes every 8 seconds. The status line announces a
+change of phase, says when a previous server is still stopping, and after 5
+minutes says the cluster is busy and the request is still queued. Nothing on it
+moves: the page script only updates the text. The rules are `STARTING_BODY` and
+`STARTING_CSS` in `router/pages.py`; the built-in template carries the CSS, and
+a site template needs the same rules (the NSLS-II one has them in its
+`assistant.css`). `dev/e2e_page/` has a minimal template and static directory
+for the end-to-end run.
 
 ## The user's settings file
 

@@ -25,9 +25,9 @@ def test_a_running_server_offers_stop_and_delete_with_a_confirmation():
     assert "30 min ago (2026-12-09 10:00 EST)" in html and "2 min ago" in html
 
 
-def test_a_starting_server_can_be_cancelled_and_shows_the_waiting_turtle():
+def test_a_starting_server_can_be_cancelled_and_shows_the_waiting_steps():
     html = server_page("pending:spawn", SERVER, NOW)
-    assert actions(html) == ["stop"] and "Starting" in html and 'class="turtle"' in html
+    assert actions(html) == ["stop"] and "Starting" in html and 'class="steps"' in html
 
 
 def test_a_stopping_server_offers_nothing():
