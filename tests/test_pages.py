@@ -208,21 +208,24 @@ def test_a_current_profile_that_is_no_longer_usable_is_offered_too():
     assert '<option value="projects">projects (~/Projects)</option>' in html
 
 
-def test_the_waiting_page_has_the_turtle_the_beam_the_sparkles_and_no_counter():
-    assert (
-        'class="turtle"' in STARTING_BODY
-        and "/icons/prod/web-app-manifest-512x512.png" in STARTING_BODY
-    )
-    assert STARTING_BODY.count("<path d=") == 16 and STARTING_BODY.count('class="spark') == 2
+def test_the_waiting_page_is_still_with_the_steps_and_no_counter():
+    assert '<img class="starting-icon"' in STARTING_BODY
+    assert [f'id="step-{n}"' in STARTING_BODY for n in ("queue", "start", "open")] == [True] * 3
+    assert 'id="step-queue" class="now"' in STARTING_BODY
     assert 'role="status"' in STARTING_BODY and 'aria-hidden="true"' in STARTING_BODY
-    assert "State:" not in STARTING_BODY and "State:" not in STARTING_SCRIPT
+    assert "<svg" not in STARTING_BODY and "State:" not in STARTING_BODY
+    assert "State:" not in STARTING_SCRIPT
 
 
-def test_the_script_has_the_quotes_and_the_status_texts_and_the_built_in_page_has_the_style():
-    assert len(QUOTES) == 5 and json.dumps(QUOTES) in STARTING_SCRIPT
+def test_nothing_on_the_waiting_page_moves():
+    for text in (DEFAULT_TEMPLATE, STARTING_SCRIPT):
+        assert "@keyframes" not in text and "animation" not in text and "transition" not in text
+
+
+def test_the_script_has_the_quotes_and_follows_the_steps():
+    assert len(QUOTES) >= 5 and json.dumps(QUOTES) in STARTING_SCRIPT
     assert "%QUOTES%" not in STARTING_SCRIPT
     assert (
-        "Waiting for a place on the cluster" in STARTING_SCRIPT
-        and "Almost ready" in STARTING_SCRIPT
+        "at('open')" in STARTING_SCRIPT and "'pending:spawn' ? 'queue' : 'start'" in STARTING_SCRIPT
     )
-    assert "prefers-reduced-motion" in DEFAULT_TEMPLATE and "@keyframes lap" in DEFAULT_TEMPLATE
+    assert ".steps li.done" in DEFAULT_TEMPLATE

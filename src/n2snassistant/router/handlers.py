@@ -1113,7 +1113,6 @@ STARTING_SCRIPT = """
 (function () {
   var quotes = %QUOTES%;
   var started = Date.now();
-  var still = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   var quote = document.getElementById('quote'), order = [], n = 0;
   function next() {
     if (n >= order.length) {
@@ -1128,25 +1127,34 @@ STARTING_SCRIPT = """
   }
   if (quote) {
     quote.textContent = next();
-    setInterval(function () {
-      quote.classList.add('out');
-      setTimeout(function () { quote.textContent = next(); quote.classList.remove('out'); },
-                 still ? 0 : 600);
-    }, still ? 12000 : 6000);
+    setInterval(function () { quote.textContent = next(); }, 8000);
+  }
+  // The steps: queued at Slurm, then the server starting, then the web UI.
+  var steps = ['queue', 'start', 'open'];
+  function at(step) {
+    var reached = steps.indexOf(step);
+    steps.forEach(function (name, i) {
+      var li = document.getElementById('step-' + name);
+      if (li) { li.className = i < reached ? 'done' : (i === reached ? 'now' : ''); }
+    });
   }
   function poll() {
     fetch('/_assistant/status', {credentials: 'same-origin'})
       .then(function (r) { return r.json(); })
       .then(function (s) {
-      // running: show OpenCode; stopped (a server that was stopping when the
-      // page was made): reload, which starts a new one.
-      if (s.server === 'running' || s.server === 'stopped') { location.reload(); return; }
-      var msg = document.getElementById('msg');
-      if (msg) {
-        msg.textContent = s.server === 'pending:spawn' ? 'Waiting for a place on the cluster\u2026'
-                                                       : 'Almost ready\u2026';
-        if (Date.now() - started > 300000) {
-          msg.textContent += ' This is taking longer than usual; the cluster may be busy.';
+      // running: open the assistant; stopped (a server that was stopping when
+      // the page was made): reload, which starts a new one.
+      if (s.server === 'running' || s.server === 'stopped') {
+        at('open');
+        location.reload();
+        return;
+      }
+      at(s.server === 'pending:spawn' ? 'queue' : 'start');
+      if (Date.now() - started > 300000) {
+        var msg = document.getElementById('msg');
+        if (msg) {
+          msg.textContent = 'This is taking longer than usual: the cluster is busy, and ' +
+                            'your request is still in the queue.';
         }
       }
       setTimeout(poll, 2000);
