@@ -217,6 +217,36 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
             '<a class="button alt2" href="/">Start page</a></div>',
         )
 
+    def start_page(self, next_url: str = ""):
+        """Instead of starting a stopped server on a page load: a button, a
+        same-origin POST (SignIn.post), so that only the user starts it."""
+        hidden = f'<input type="hidden" name="next" value="{xhtml_escape(next_url)}">'
+        self.page(
+            "Your assistant is stopped",
+            "<p>Your assistant server is not running.</p>"
+            '<div class="actions"><form method="post" action="/_assistant/signin">'
+            f"{hidden if next_url else ''}"
+            '<button class="button reversed">Start the assistant</button></form>'
+            '<a class="button alt2" href="/">Start page</a></div>',
+        )
+
+    async def start_if_stopped(self) -> bool:
+        """Start the user's server if it is stopped. False after writing a page."""
+        name, token = self.user_name, self.user_token
+        try:
+            model = await self.hub.user_model(name, token)
+            if self.hub.server_state(model) == "stopped":
+                await self.hub.start_server(name, token, self.conf.spawn_options)
+        except HubError as e:
+            self.page(
+                "Could not start your server",
+                f"<p>JupyterHub refused to start the <code>{self.hub.server_name}</code> "
+                f"server: {xhtml_escape(e.message)}</p>",
+                502,
+            )
+            return False
+        return True
+
     def pop_state_cookie(self, name: str) -> bytes | None:
         """The cookie's value (at most an hour old), and the cookie removed."""
         full, https = self._cookie(name)
@@ -334,7 +364,8 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
     async def ensure_ready(self, next_url: str = "") -> bool:
         """Server running and (when required) signed in. Returns False after
         writing a page or a redirect. After Sign out, neither happens until
-        "Sign in again" (signed_out_page)."""
+        "Sign in again" (signed_out_page). A stopped server is not started
+        here, on a page load, but by the user's own POST (start_page)."""
         if self.signed_out_here():
             self.signed_out_page(next_url)
             return False
@@ -350,17 +381,8 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
             return False
         state = self.hub.server_state(model)
         if state == "stopped":
-            try:
-                await self.hub.start_server(name, token, self.conf.spawn_options)
-            except HubError as e:
-                self.page(
-                    "Could not start your server",
-                    f"<p>JupyterHub refused to start the <code>{self.hub.server_name}</code> "
-                    f"server: {xhtml_escape(e.message)}</p>",
-                    502,
-                )
-                return False
-            state = "pending:spawn"
+            self.start_page(next_url)
+            return False
         if state != "running":
             self.page(
                 "Starting your assistant",
@@ -588,11 +610,15 @@ class SignIn(Base):
             self.redirect("/")
 
     @web.authenticated
-    def post(self):
-        """Sign in again after Sign out (a same-origin form POST)."""
+    async def post(self):
+        """Start the assistant, or sign in again after Sign out (a same-origin
+        form POST): the server is started if it is stopped, then the page
+        load carries on as Sign in or Open."""
         self.settings["signin_again"][self.user_name] = time.time()
         full, https = self._cookie(SIGNED_OUT_COOKIE)
         self.clear_cookie(full, path="/", secure=https, samesite="Lax")
+        if not await self.start_if_stopped():
+            return
         next_url = self.get_body_argument("next", "")
         if next_url:
             query = urllib.parse.urlencode({"next": local_path(next_url)})

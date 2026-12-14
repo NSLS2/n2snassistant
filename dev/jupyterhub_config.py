@@ -29,6 +29,9 @@ c.SimpleLocalProcessSpawner.home_dir_template = os.path.join(run, "home", "{user
 c.Spawner.cmd = [os.path.join(os.path.dirname(sys.executable), "jupyterhub-singleuser")]
 c.Spawner.default_url = "/lab"
 c.Spawner.http_timeout = 60
+# The Hub answers a start at once ("pending"), as on the cluster, where a
+# start takes longer than the Hub's default wait of 10 seconds.
+c.JupyterHub.tornado_settings = {"slow_spawn_timeout": 0}
 c.Spawner.environment = {
     # The single-user server reads the extension's settings from here.
     "JUPYTER_CONFIG_PATH": os.path.join(here, "e2e_server_config"),

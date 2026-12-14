@@ -25,6 +25,7 @@ from n2snassistant.router.handlers import (
     OpenCode,
     Reserved,
     ServerPage,
+    SignIn,
     home_link,
     local_path,
 )
@@ -738,6 +739,60 @@ async def test_after_sign_out_open_asks_instead_of_signing_in():
     handler._current_user = {"name": "jdoe"}
     await Open.get.__wrapped__(handler)
     assert shown == {"next": "/x"}
+
+
+class StartHub:
+    server_name = "oc"
+
+    def __init__(self, state):
+        self.state, self.started = state, []
+
+    async def user_model(self, name, token):
+        return {}
+
+    def server_state(self, model):
+        return self.state
+
+    async def start_server(self, name, token, options):
+        self.started.append(name)
+
+
+def start_handler(cls, state, next_url=""):
+    shown = {}
+    handler = object.__new__(cls)
+    handler._current_user = {"name": "jdoe"}
+    handler.hub_auth = SimpleNamespace(get_token=lambda h: "t")
+    handler.application = SimpleNamespace(
+        settings={
+            "hub": StartHub(state),
+            "assistant": SimpleNamespace(spawn_options={}, signin=False),
+            "signin_again": {},
+        }
+    )
+    handler.signed_out_here = lambda: False
+    handler.page = lambda title, body, code=200, **kw: shown.update(title=title, body=body)
+    handler.redirect = lambda url: shown.update(to=url)
+    handler.get_body_argument = lambda name, default="": next_url if name == "next" else default
+    handler._cookie = lambda name: (name, True)
+    handler.clear_cookie = lambda *a, **kw: None
+    return handler, shown
+
+
+async def test_a_page_load_never_starts_a_stopped_server():
+    handler, shown = start_handler(SignIn, "stopped")
+    assert await handler.ensure_ready("/x") is False
+    assert handler.hub.started == []
+    assert shown["title"] == "Your assistant is stopped"
+    assert '<form method="post" action="/_assistant/signin">' in shown["body"]
+    assert 'name="next" value="/x"' in shown["body"]
+
+
+@pytest.mark.parametrize(("state", "started"), [("stopped", ["jdoe"]), ("running", [])])
+async def test_the_users_own_post_starts_the_server(state, started):
+    handler, shown = start_handler(SignIn, state, next_url="/x")
+    await SignIn.post.__wrapped__(handler)
+    assert handler.hub.started == started
+    assert shown["to"] == "/_assistant/open?" + urllib.parse.urlencode({"next": "/x"})
 
 
 @pytest.mark.parametrize(("status", "kept"), [(101, True), (400, False), (200, False)])

@@ -118,8 +118,12 @@ sequenceDiagram
 
   Note over R,S: 2. The user's server
   R->>H: GET /users/<name> (user token)
-  alt server not running
+  alt server stopped
+    R-->>U: "Start the assistant" button (page loads never start a server)
+    U->>R: POST /_assistant/signin (same origin)
     R->>H: POST /users/<name>/servers/<server> {profile}
+  end
+  alt server starting
     R-->>U: "Starting your assistant" page (polls /_assistant/status)
   end
 
@@ -280,11 +284,18 @@ Assistant sign-in and the profile, with buttons for **Open the assistant**,
 Connections, **Server** (see below) and Sign out, and a small JupyterHub link
 under them (`/_assistant/hub`, a redirect to `<hub url>/hub/home`) for people
 who also use notebooks. It never starts a server. **Sign in** is `/_assistant/signin`:
-the Hub sign-in, the server started and the Assistant sign-in, as for any page
-load, then the landing page, so a profile can be chosen before OpenCode starts
-(the sandbox starts at the first request to the web UI). **Open the
-assistant** is `/_assistant/open`: the same, then the web UI on its own host
-name (see "Two host names").
+the Hub sign-in and the Assistant sign-in, as for any page load, then the
+landing page, so a profile can be chosen before OpenCode starts (the sandbox
+starts at the first request to the web UI). **Open the assistant** is
+`/_assistant/open`: the same, then the web UI on its own host name (see "Two
+host names").
+
+Only the user's own same-origin form POST starts a stopped server: a page load
+(a link from elsewhere, a bookmark, the return from the Hub sign-in) finds the
+server stopped and shows a **Start the assistant** button instead, which posts
+to `/_assistant/signin` with the page to go on to. While the server is stopped,
+the landing page's **Open the assistant** is that form, so the usual way in is
+one click as before. The POST also counts as Sign in again after Sign out.
 
 ### The Server page
 

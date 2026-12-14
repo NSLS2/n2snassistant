@@ -43,6 +43,12 @@ def test_a_stopped_server_says_so_and_offers_connections():
     assert "Stopped" in html and "Connections" in html and "Assistant sign-in" not in html
 
 
+def test_open_starts_a_stopped_server_only_by_a_form_post():
+    html = landing_user("jdoe", "stopped", {}, PROVIDERS)
+    assert '<form method="post" action="/_assistant/signin">' in html
+    assert 'href="/_assistant/open"' not in html
+
+
 def test_a_running_server_shows_the_sign_in_but_not_the_connections():
     status = {
         "signin_required": True,
