@@ -93,7 +93,7 @@ class AssistantServerExtension(ExtensionApp):
     user_domains = List(
         Unicode(),
         help="Domains (the part after the @) an Entra name may have: the claim "
-        "must be <Hub user name>@<one of these>. Empty: no sign-in is accepted.",
+        "must be <Hub user name>@<one of these>. Required with client_id.",
     ).tag(config=True)
     min_ttl = Int(30 * 60, help="Refresh a token when less than this many seconds remain.").tag(
         config=True
@@ -229,10 +229,12 @@ class AssistantServerExtension(ExtensionApp):
         )
 
     def initialize_settings(self):
-        if self.client_id and not (self.authority and self.creds_dir and self.redirect_uri):
+        if self.client_id and not (
+            self.authority and self.creds_dir and self.redirect_uri and self.user_domains
+        ):
             raise ValueError(
-                "AssistantServerExtension: authority, creds_dir and redirect_uri are "
-                "required when client_id is set"
+                "AssistantServerExtension: authority, creds_dir, redirect_uri and "
+                "user_domains are required when client_id is set"
             )
         self.creds_dir = self._expand(self.creds_dir) if self.creds_dir else ""
         self.site_cwd = self._expand(self.opencode_cwd)

@@ -48,8 +48,34 @@ PENDING_MAX = 16 << 20
 # would add more is closed (1013, try again later).
 PENDING_TOTAL_MAX = 256 << 20
 FRAME_COST = 1024
-# Bytes held or unsent now, over all requests and relays of the router.
+# Bytes held or unsent now, over all requests and relays of the router, and by
+# user: one user may use twice the per-request limit, so no single user can
+# take the router-wide budget from the others.
 totals = {"held": 0, "pending": 0}
+by_user: dict[str, dict[str, int]] = {"held": {}, "pending": {}}
+
+
+def take(kind: str, user: str, size: int) -> bool:
+    """Count `size` bytes of `kind` for `user`, if both budgets allow it."""
+    if kind == "held":
+        total_max, user_max = HOLD_TOTAL_MAX, 2 * HOLD_MAX
+    else:
+        total_max, user_max = PENDING_TOTAL_MAX, 2 * PENDING_MAX
+    mine = by_user[kind].get(user, 0)
+    if totals[kind] + size > total_max or mine + size > user_max:
+        return False
+    totals[kind] += size
+    by_user[kind][user] = mine + size
+    return True
+
+
+def give(kind: str, user: str, size: int) -> None:
+    totals[kind] -= size
+    left = by_user[kind].get(user, 0) - size
+    if left > 0:
+        by_user[kind][user] = left
+    else:
+        by_user[kind].pop(user, None)
 
 
 def add_before_body_end(page: bytes, html: bytes) -> bytes:
@@ -85,6 +111,10 @@ class _Stream:
 
     def flush_headers(self):
         h = self.handler
+        if self.status == 304:
+            # Never asked for (no conditional request is passed on): the
+            # browser would reuse a copy it kept.
+            self.status, self.reason = 502, ""
         status = TEMPORARY.get(self.status)
         h.set_status(status or self.status, None if status else self.reason or None)
         h.clear_header("Content-Type")
@@ -109,12 +139,8 @@ class _Stream:
             self.flush_headers()
             self._headers_sent = True
         if self.held is not None:
-            if (
-                self.held_size + len(chunk) <= HOLD_MAX
-                and totals["held"] + len(chunk) <= HOLD_TOTAL_MAX
-            ):
+            if self.held_size + len(chunk) <= HOLD_MAX and take("held", self.user, len(chunk)):
                 self.held_size += len(chunk)
-                totals["held"] += len(chunk)
                 self.held.append(chunk)
                 return None
             # Too big to hold: what was held goes out as it is, then the rest streams.
@@ -135,8 +161,12 @@ class _Stream:
             self.gone = True
             raise httputil.HTTPInputError("the browser closed the connection") from None
 
+    @property
+    def user(self) -> str:
+        return getattr(self.handler, "user_name", "")
+
     def release_held(self):
-        totals["held"] -= self.held_size
+        give("held", self.user, self.held_size)
         self.held_size = 0
         self.held = None
 
@@ -246,16 +276,16 @@ class WebSocketRelay:
             self.handler.close(code=1009, reason="peer is not reading")
             self.close()
             return
-        if totals["pending"] + size > PENDING_TOTAL_MAX:
+        user = getattr(self.handler, "user_name", "")
+        if not take("pending", user, size):
             self.handler.close(code=1013, reason="router busy")
             self.close()
             return
         self.pending[side] += size
-        totals["pending"] += size
 
         def done():
             self.pending[side] -= size
-            totals["pending"] -= size
+            give("pending", user, size)
 
         def sent(fut):
             done()

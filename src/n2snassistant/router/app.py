@@ -216,7 +216,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--max-body-mb",
         type=int,
-        default=int(_env("MAX_BODY_MB", "64")),
+        default=int(_env("MAX_BODY_MB", "16")),
         help="largest request body accepted (MiB); also the ceiling for buffered replies",
     )
     p.add_argument("--debug", action="store_true", help="debug logging")
@@ -368,6 +368,10 @@ def make_app(args: argparse.Namespace) -> web.Application:
         signin_again={},
         open_requests={},
         started=time.time(),
+        # A browser WebSocket that has silently gone is closed, and its slot
+        # and buffers freed (WEBSOCKETS_PER_USER, proxy.PENDING_MAX).
+        websocket_ping_interval=30,
+        websocket_ping_timeout=90,
     )
     # The OpenCode host: the ticket hand-off, then OpenCode and nothing else.
     app.add_handlers(

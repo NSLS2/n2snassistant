@@ -478,7 +478,7 @@ def main() -> int:
     )
 
     # 7b. The server's job ends (here: stopped on the Server page) and the
-    # router starts a new one. The new server knows nothing of the sign-in,
+    # user starts a new one. The new server knows nothing of the sign-in,
     # so the router must ask again instead of trusting its cache.
     st = s.get(ROUTER + "/_assistant/status", headers={"Sec-Fetch-Mode": "cors"}).json()
     check(

@@ -172,8 +172,8 @@ sequenceDiagram
   `preferred_username` (`verify_claim`) must be `<Hub user name>@<domain>`,
   with the domain one of `AssistantServerExtension.user_domains`, compared
   without case. Any other name (another domain, a guest's) is refused with
-  `wrong_account` and no token is kept; an empty `user_domains` accepts no
-  one. The Microsoft 365 connection checks the same.
+  `wrong_account` and no token is kept. `user_domains` is required with
+  `client_id`. The Microsoft 365 connection checks the same.
 - An API on which the user holds no role (Entra AADSTS50105, answered as
   `invalid_grant`) is not a failure, as in `n2c-token`: its token file stays
   empty, it is listed under `no_access` in `/assistant/status`, the other
@@ -324,30 +324,37 @@ A page load of the web UI gets a small bar (bottom right, `home_link()` in
 host name. The router adds them before
 `</body>` of an uncompressed HTML reply to a top-level page load, and asks
 OpenCode for that reply uncompressed. A page larger than 8 MiB (`HOLD_MAX` in
-`router/proxy.py`), or one that would take the pages held at once by all users
-past 128 MiB (`HOLD_TOTAL_MAX`), is sent as it is, without the buttons, so
-pages cannot fill the router's memory. Nothing else is changed. OpenCode's
-Content-Security-Policy allows inline styles but no outside script, so they are
-plain links.
+`router/proxy.py`), or one that would take the pages held at once past 16 MiB
+for the user or 128 MiB for all users (`HOLD_TOTAL_MAX`), is sent as it is,
+without the buttons, so pages cannot fill the router's memory. Nothing else is
+changed. OpenCode's Content-Security-Policy allows inline styles but no outside
+script, so they are plain links.
 
 Nothing from the web UI is kept by the browser: every proxied reply goes out
 with `Cache-Control: no-store` in place of the caching headers OpenCode sent
 (`Cache-Control`, `Expires`, `Age`, `ETag`, `Last-Modified`, `Pragma`), a
 permanent redirect (`301`, `308`) as the matching temporary one, and the
 browser's conditional headers (`If-None-Match`, `If-Modified-Since`,
-`If-Range`) are not passed on, so OpenCode never answers `304`. A reply is
-therefore always the one OpenCode sends now, for the session that asked.
+`If-Range`) are not passed on; a `304` from OpenCode is answered `502`. The
+hand-off that starts a web UI session (`/_assistant/enter`) also sends
+`Clear-Site-Data: "cache"`, so a session starts with nothing the browser kept
+for the host name. A reply is therefore always the one OpenCode sends now, for
+the session that asked.
 
 The router reads a reply from OpenCode only as fast as the browser takes it
 (a large download to a slow browser waits in OpenCode, not in the router), and
 a browser that has gone ends the request to OpenCode at the next piece of data.
 A WebSocket relays at most 16 MiB unsent in each direction (`PENDING_MAX`, also
-the largest message taken from OpenCode) before it is closed (`1009`), and all
-WebSockets together at most 256 MiB (`PENDING_TOTAL_MAX`; the one that would
-pass it is closed with `1013`, try again later). One user may have 64 requests
-and 16 WebSockets open on the web UI's host name at once
-(`REQUESTS_PER_USER`, `WEBSOCKETS_PER_USER` in `router/handlers.py`); one more
-is refused with `429`.
+the largest message taken from OpenCode) before it is closed (`1009`), one
+user's WebSockets together at most 32 MiB and everyone's 256 MiB
+(`PENDING_TOTAL_MAX`; the one that would pass either is closed with `1013`, try
+again later). The router pings each browser WebSocket every 30 seconds and
+closes one that has not answered for 90. One user may have 64 requests and 16
+WebSockets open on the web UI's host name at once (`REQUESTS_PER_USER`,
+`WEBSOCKETS_PER_USER` in `router/handlers.py`); one more is refused with `429`.
+A request counts until its reply from OpenCode is over, even when the browser
+has gone. A request body may be 16 MiB (`--max-body-mb`). One user may have 8
+hand-offs under way (`TICKETS_PER_USER`).
 
 Every page the router writes (the landing page, connections, sign-in messages,
 errors, the waiting page) goes through one HTML template with three markers,
