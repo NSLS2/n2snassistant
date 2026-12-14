@@ -324,8 +324,9 @@ A page load of the web UI gets a small bar (bottom right, `home_link()` in
 host name. The router adds them before
 `</body>` of an uncompressed HTML reply to a top-level page load, and asks
 OpenCode for that reply uncompressed. A page larger than 8 MiB (`HOLD_MAX` in
-`router/proxy.py`) is sent as it is, without the buttons, so one user's page
-cannot fill the router's memory. Nothing else is changed. OpenCode's
+`router/proxy.py`), or one that would take the pages held at once by all users
+past 128 MiB (`HOLD_TOTAL_MAX`), is sent as it is, without the buttons, so
+pages cannot fill the router's memory. Nothing else is changed. OpenCode's
 Content-Security-Policy allows inline styles but no outside script, so they are
 plain links.
 
@@ -340,6 +341,13 @@ therefore always the one OpenCode sends now, for the session that asked.
 The router reads a reply from OpenCode only as fast as the browser takes it
 (a large download to a slow browser waits in OpenCode, not in the router), and
 a browser that has gone ends the request to OpenCode at the next piece of data.
+A WebSocket relays at most 16 MiB unsent in each direction (`PENDING_MAX`, also
+the largest message taken from OpenCode) before it is closed (`1009`), and all
+WebSockets together at most 256 MiB (`PENDING_TOTAL_MAX`; the one that would
+pass it is closed with `1013`, try again later). One user may have 64 requests
+and 16 WebSockets open on the web UI's host name at once
+(`REQUESTS_PER_USER`, `WEBSOCKETS_PER_USER` in `router/handlers.py`); one more
+is refused with `429`.
 
 Every page the router writes (the landing page, connections, sign-in messages,
 errors, the waiting page) goes through one HTML template with three markers,

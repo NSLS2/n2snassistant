@@ -40,6 +40,12 @@ from n2snassistant.router.proxy import (
 from n2snassistant.urls import response_header, without_token
 
 
+@pytest.fixture(autouse=True)
+def fresh_totals():
+    """Each test starts with nothing held or unsent router-wide."""
+    proxy.totals.update(held=0, pending=0)
+
+
 class FakeHandler:
     """Takes the data at once; `delivered` makes the browser slow or gone."""
 
@@ -355,6 +361,39 @@ async def test_a_websocket_peer_that_stops_reading_is_closed():
     assert browser.closed == 1009
 
 
+async def test_all_websockets_together_have_a_budget(monkeypatch):
+    monkeypatch.setattr(proxy, "PENDING_TOTAL_MAX", 3 * FRAME_COST)
+    peers = [StalledPeer() for _ in range(3)]
+    for peer in peers:
+        WebSocketRelay(peer)._forward("browser", peer, b"")
+    assert [p.closed for p in peers] == [None, None, None]
+    late = StalledPeer()
+    WebSocketRelay(late)._forward("browser", late, b"")
+    assert late.closed == 1013
+
+
+async def test_sent_websocket_bytes_leave_the_budget():
+    class Peer(StalledPeer):
+        def write_message(self, message, binary=False):
+            done = asyncio.get_running_loop().create_future()
+            done.set_result(None)
+            return done
+
+    peer = Peer()
+    WebSocketRelay(peer)._forward("browser", peer, b"x" * 100)
+    await asyncio.sleep(0)
+    assert proxy.totals["pending"] == 0
+
+
+async def test_all_held_pages_together_have_a_budget(monkeypatch):
+    monkeypatch.setattr(proxy, "HOLD_TOTAL_MAX", 20)
+    first = await relay(["Content-Type: text/html"], [b"<body>", b"</body>"])
+    assert first == b"<body><a>home</a></body>" and proxy.totals["held"] == 0
+    proxy.totals["held"] = 15  # other pages held at the same time
+    busy = await relay(["Content-Type: text/html"], [b"<body>", b"</body>"])
+    assert busy == b"<body></body>"
+
+
 async def test_a_large_single_websocket_message_still_passes():
     browser = StalledPeer()
     relay = WebSocketRelay(browser)
@@ -618,9 +657,11 @@ async def test_a_long_url_is_not_kept_for_a_signed_out_user():
     assert e.value.status_code == 414
 
 
-def ui_handler(cookie, model, signed_out=None):
+def ui_handler(cookie, model, signed_out=None, open_requests=None, headers=None):
     handler = object.__new__(OpenCode)
-    handler.request = SimpleNamespace(protocol="https")
+    handler.request = SimpleNamespace(
+        protocol="https", method="GET", headers=httputil.HTTPHeaders(headers or {})
+    )
     handler.get_secure_cookie = lambda name, max_age_days=None: (
         cookie if name == "__Host-assistant-ui" else None
     )
@@ -632,6 +673,7 @@ def ui_handler(cookie, model, signed_out=None):
         settings={
             "started": 0,
             "signed_out": signed_out or {},
+            "open_requests": {} if open_requests is None else open_requests,
             "hub_auth": SimpleNamespace(
                 user_for_token=user_for_token,
                 access_scopes={"access:services!service=assistant"},
@@ -662,6 +704,27 @@ ALLOWED = {"name": "jdoe", "scopes": ["access:services!service=assistant"]}
 async def test_the_web_ui_session_is_the_users_only_while_it_holds(cookie, model, signed_out, kept):
     session = await OpenCode.session(ui_handler(cookie, model, signed_out))
     assert (session == ("jdoe", "t")) is kept
+
+
+@pytest.mark.parametrize("websocket", [False, True])
+async def test_one_user_can_hold_only_so_many_connections(websocket):
+    from n2snassistant.router.handlers import REQUESTS_PER_USER, WEBSOCKETS_PER_USER
+
+    cookie = b'{"user": "jdoe", "token": "t", "at": 100}'
+    headers = {"Upgrade": "websocket"} if websocket else {}
+    limit = WEBSOCKETS_PER_USER if websocket else REQUESTS_PER_USER
+
+    class Open:  # an open request; hashable, as the handlers are
+        def __init__(self, ws):
+            self.is_websocket = ws
+
+    others = {Open(not websocket) for _ in range(100)}
+    held = {Open(websocket) for _ in range(limit - 1)}
+    open_requests = {"jdoe": others | held, "jroe": {Open(websocket)}}
+    await OpenCode.prepare(ui_handler(cookie, ALLOWED, None, open_requests, headers))
+    with pytest.raises(web.HTTPError) as e:
+        await OpenCode.prepare(ui_handler(cookie, ALLOWED, None, open_requests, headers))
+    assert e.value.status_code == 429
 
 
 def enter_handler(ticket, nonce, tickets):

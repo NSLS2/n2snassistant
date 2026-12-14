@@ -30,6 +30,9 @@ MAX_BODY = 1 << 31
 # The most of an HTML page held back to add the home link to; a larger page is
 # sent as it is, without the link, so one user's page cannot fill the router's memory.
 HOLD_MAX = 8 << 20
+# The same for all pages held at once, by every user: past it, a page goes out
+# as it is.
+HOLD_TOTAL_MAX = 128 << 20
 # Caching headers from upstream are replaced: every reply is "no-store", so
 # nothing the backend sent outlives the session it was sent in.
 CACHE_HEADERS = {"cache-control", "expires", "age", "etag", "last-modified", "pragma"}
@@ -38,9 +41,15 @@ CACHE_HEADERS = {"cache-control", "expires", "age", "etag", "last-modified", "pr
 CONDITIONAL_HEADERS = {"if-none-match", "if-modified-since", "if-range"}
 # Permanent redirects are remembered by the browser; temporary ones are not.
 TEMPORARY = {301: 302, 308: 307}
-# Unsent WebSocket bytes allowed per direction (one larger message still passes).
-PENDING_MAX = 64 << 20
+# Unsent WebSocket bytes allowed per direction (one larger message still passes),
+# and the largest message taken from the backend.
+PENDING_MAX = 16 << 20
+# The same for every WebSocket of every user together: past it, the relay that
+# would add more is closed (1013, try again later).
+PENDING_TOTAL_MAX = 256 << 20
 FRAME_COST = 1024
+# Bytes held or unsent now, over all requests and relays of the router.
+totals = {"held": 0, "pending": 0}
 
 
 def add_before_body_end(page: bytes, html: bytes) -> bytes:
@@ -100,13 +109,17 @@ class _Stream:
             self.flush_headers()
             self._headers_sent = True
         if self.held is not None:
-            self.held_size += len(chunk)
-            if self.held_size <= HOLD_MAX:
+            if (
+                self.held_size + len(chunk) <= HOLD_MAX
+                and totals["held"] + len(chunk) <= HOLD_TOTAL_MAX
+            ):
+                self.held_size += len(chunk)
+                totals["held"] += len(chunk)
                 self.held.append(chunk)
                 return None
             # Too big to hold: what was held goes out as it is, then the rest streams.
             chunk = b"".join(self.held) + chunk
-            self.held = None
+            self.release_held()
         self.handler.write(chunk)
         return self._flushed(self.handler.flush())
 
@@ -122,9 +135,15 @@ class _Stream:
             self.gone = True
             raise httputil.HTTPInputError("the browser closed the connection") from None
 
+    def release_held(self):
+        totals["held"] -= self.held_size
+        self.held_size = 0
+        self.held = None
+
     def finish_held(self):
         if self.held is not None:
             self.handler.write(add_before_body_end(b"".join(self.held), self.add_html))
+            self.release_held()
 
 
 def _forward_headers(request: httputil.HTTPServerRequest, token: str):
@@ -181,8 +200,10 @@ async def proxy_http(
         header_callback=stream.header_cb,
         streaming_callback=stream.body_cb,
     )
+    fetched = False
     try:
         await client.fetch(req, raise_error=False)
+        fetched = True
     except httpclient.HTTPClientError as e:
         if stream.gone:
             # The browser left and the request to the backend was ended on purpose.
@@ -196,6 +217,8 @@ async def proxy_http(
         raise web.HTTPError(502, f"upstream unreachable: {e}") from None
     finally:
         client.close()
+        if not fetched and stream.held is not None:
+            stream.release_held()
     if not getattr(stream, "_headers_sent", False):
         # Empty body: headers were never flushed by body_cb.
         stream.flush_headers()
@@ -223,17 +246,26 @@ class WebSocketRelay:
             self.handler.close(code=1009, reason="peer is not reading")
             self.close()
             return
+        if totals["pending"] + size > PENDING_TOTAL_MAX:
+            self.handler.close(code=1013, reason="router busy")
+            self.close()
+            return
         self.pending[side] += size
+        totals["pending"] += size
+
+        def done():
+            self.pending[side] -= size
+            totals["pending"] -= size
 
         def sent(fut):
-            self.pending[side] -= size
+            done()
             if not fut.cancelled():
                 fut.exception()  # a closed connection is handled by on_close
 
         try:
             conn.write_message(message, binary=isinstance(message, bytes)).add_done_callback(sent)
         except websocket.WebSocketClosedError:
-            self.pending[side] -= size
+            done()
 
     async def connect(
         self,

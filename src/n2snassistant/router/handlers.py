@@ -64,6 +64,10 @@ UI_SESSION_DAYS = 1
 SIGNED_OUT_COOKIE = "assistant-signed-out"
 SIGNED_OUT_DAYS = 30
 TICKET_SECONDS = 60
+# Open at once, per user, on the web UI's host name (OpenCode keeps one or two
+# event streams and a WebSocket per terminal open in each tab).
+REQUESTS_PER_USER = 64
+WEBSOCKETS_PER_USER = 16
 # "Open the assistant": the server running and signed in, then the web UI.
 OPEN_URL = "/_assistant/open"
 
@@ -982,8 +986,14 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
                 return self.back_to_open()
             raise web.HTTPError(403, "no session: open the assistant from its start page")
         self.user_name, self.user_token = session
-        # Kept until it ends, so Sign out can close it (end()).
-        self.settings["open_requests"].setdefault(self.user_name, set()).add(self)
+        # Kept until it ends, so Sign out can close it (end()), and counted:
+        # one user's open requests and WebSockets are limited.
+        mine = self.settings["open_requests"].setdefault(self.user_name, set())
+        self.is_websocket = self.request.headers.get("Upgrade", "").lower() == "websocket"
+        limit = WEBSOCKETS_PER_USER if self.is_websocket else REQUESTS_PER_USER
+        if sum(1 for h in mine if h.is_websocket == self.is_websocket) >= limit:
+            raise web.HTTPError(429, "too many open connections")
+        mine.add(self)
         if self.request.method not in ("GET", "HEAD", "OPTIONS") and not same_origin(self.request):
             raise web.HTTPError(403, "cross-site request refused")
         # The session cookie (SameSite=Lax) also rides on a sibling host's
