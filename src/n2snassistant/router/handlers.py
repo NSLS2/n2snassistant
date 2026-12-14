@@ -1137,13 +1137,13 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
         # goes; that one is forgotten by on_finish, once the proxying is over.
         if hasattr(self, "relay"):
             self.relay.close()
-        if self.get_status() == 101:
+        if getattr(self, "is_websocket", False) and self.get_status() == 101:
             self.forget()
 
     def on_finish(self):
         # Tornado also finishes the request when it accepts a WebSocket (101),
         # which stays open until on_close; a refused handshake ends here.
-        if self.get_status() != 101:
+        if not (getattr(self, "is_websocket", False) and self.get_status() == 101):
             self.forget()
 
     def forget(self):

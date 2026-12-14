@@ -983,6 +983,7 @@ async def test_a_start_without_a_hub_session_signs_in_first():
 def test_a_closed_http_request_keeps_its_slot_until_it_is_finished(status, forgotten):
     handler = object.__new__(OpenCode)
     handler.user_name = "jdoe"
+    handler.is_websocket = status == 101
     handler.get_status = lambda: status
     handler.application = SimpleNamespace(settings={"open_requests": {"jdoe": {handler}}})
     handler.on_close()
@@ -993,6 +994,7 @@ def test_a_closed_http_request_keeps_its_slot_until_it_is_finished(status, forgo
 def test_a_request_is_kept_for_sign_out_only_while_it_is_open(status, kept):
     handler = object.__new__(OpenCode)
     handler.user_name = "jdoe"
+    handler.is_websocket = True
     handler.get_status = lambda: status
     handler.application = SimpleNamespace(settings={"open_requests": {"jdoe": {handler}}})
     handler.on_finish()

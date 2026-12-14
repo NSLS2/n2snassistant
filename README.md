@@ -349,11 +349,12 @@ the largest message taken from OpenCode) before it is closed (`1009`), one
 user's WebSockets together at most 32 MiB and everyone's 256 MiB
 (`PENDING_TOTAL_MAX`; the one that would pass either is closed with `1013`, try
 again later). The router pings each browser WebSocket every 30 seconds and
-closes one that has not answered for 90. One user may have 64 requests and 16
+closes one that has not answered within 30. One user may have 64 requests and 16
 WebSockets open on the web UI's host name at once (`REQUESTS_PER_USER`,
 `WEBSOCKETS_PER_USER` in `router/handlers.py`); one more is refused with `429`.
 A request counts until its reply from OpenCode is over, even when the browser
-has gone. A request body may be 16 MiB (`--max-body-mb`). One user may have 8
+has gone. A request body may be 16 MiB (`--max-body-mb`) and must arrive
+within 120 seconds. One user may have 8
 hand-offs under way (`TICKETS_PER_USER`).
 
 Every page the router writes (the landing page, connections, sign-in messages,
