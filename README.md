@@ -468,7 +468,9 @@ OAuth app's user token; the apps' secrets must not be in a user's job, so:
   app's client secret (`exchange`, `refresh`, `revoke`) at
   `/_assistant/<provider>/exchange`, `/refresh` and `/revoke`. The holder asks
   for them with the Hub API token of its server, which the router checks with
-  the Hub (`GET /hub/api/user`), limited to 30 calls a minute per user. A
+  the Hub (`GET /hub/api/user`), limited to 30 calls a minute per user, with
+  revokes counted apart (30 more), so other calls never hold one back; a token
+  or code over 8 KiB is refused. A
   browser cookie is not accepted there, and neither is the Hub token of a user
   who may not use the assistant (403): it must carry the custom scope
   `custom:n2snassistant:broker` (see below).

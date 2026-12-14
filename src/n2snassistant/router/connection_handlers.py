@@ -34,6 +34,8 @@ from .hub import HOLDER_TIMEOUT, HubError, NotPermitted
 
 # Calls per user per minute to the endpoints that may use a client secret.
 BROKER_LIMIT = 30
+# The longest token or code a broker call takes.
+FIELD_MAX = 8192
 PAGE_URL = "/_assistant/connections"
 # Font Awesome brand icons, for a template that loads them.
 ICONS = {"github": "fab fa-github", "slack": "fab fa-slack", "m365": "fab fa-microsoft"}
@@ -285,15 +287,15 @@ class BrokerBase(PathOnlyLogs, web.RequestHandler):
             raise web.HTTPError(403, "this user may not use the assistant") from None
         except HubError:
             raise web.HTTPError(401, "not a valid Hub token") from None
-        # A revoke only ever ends a token and must not be the call that is
-        # refused: one refused after a refresh would leave the old token valid.
-        if not isinstance(self, Revoke):
-            now = time.monotonic()
-            calls = self.settings["broker_calls"]
-            recent = [t for t in calls.get(self.user_name, []) if now - t < 60]
-            if len(recent) >= BROKER_LIMIT:
-                raise web.HTTPError(429, "too many requests")
-            calls[self.user_name] = [*recent, now]
+        # Revokes are counted apart: a revoke only ever ends a token, and one
+        # refused because of other calls would leave the old token valid. Each
+        # follows a refresh or a disconnect, so a user never needs more.
+        now = time.monotonic()
+        calls = self.settings["broker_revokes" if isinstance(self, Revoke) else "broker_calls"]
+        recent = [t for t in calls.get(self.user_name, []) if now - t < 60]
+        if len(recent) >= BROKER_LIMIT:
+            raise web.HTTPError(429, "too many requests")
+        calls[self.user_name] = [*recent, now]
         try:
             self.body = json.loads(self.request.body or b"{}")
         except ValueError:
@@ -305,6 +307,8 @@ class BrokerBase(PathOnlyLogs, web.RequestHandler):
         value = self.body.get(name)
         if not isinstance(value, str) or not value:
             raise web.HTTPError(400, f"{name} is required")
+        if len(value) > FIELD_MAX:
+            raise web.HTTPError(400, f"{name} is too long")
         return value
 
     def reply(self, data: dict, status: int = 200):

@@ -8,7 +8,13 @@ import pytest
 from tornado import web
 from tornado.httputil import HTTPHeaders
 
-from n2snassistant.router.connection_handlers import BROKER_LIMIT, BrokerBase, Refresh, Revoke
+from n2snassistant.router.connection_handlers import (
+    BROKER_LIMIT,
+    FIELD_MAX,
+    BrokerBase,
+    Refresh,
+    Revoke,
+)
 from n2snassistant.router.hub import BROKER_SCOPE, HubClient, HubError, NotPermitted
 
 
@@ -62,6 +68,7 @@ def prepare(error):
             "connections": {"github": SimpleNamespace(brokered=True)},
             "hub": FakeHub(error),
             "broker_calls": {},
+            "broker_revokes": {},
         },
         request=SimpleNamespace(headers=HTTPHeaders({"Authorization": "token t"}), body=b"{}"),
     )
@@ -78,22 +85,45 @@ async def test_the_broker_says_403_to_a_user_who_may_not_use_it_and_401_to_a_bad
     await prepare(None)
 
 
-@pytest.mark.parametrize(("cls", "limited"), [(Refresh, True), (Revoke, False)])
-async def test_a_revoke_is_never_refused_for_the_rate_limit(cls, limited):
-    # A revoke refused after a refresh would leave the old token valid.
+def broker(cls, calls=0, revokes=0, body=b"{}"):
     handler = object.__new__(cls)
     handler.path_args = ["slack"]
     handler.application = SimpleNamespace(
         settings={
             "connections": {"slack": SimpleNamespace(brokered=True)},
             "hub": FakeHub(None),
-            "broker_calls": {"jdoe": [time.monotonic()] * BROKER_LIMIT},
+            "broker_calls": {"jdoe": [time.monotonic()] * calls},
+            "broker_revokes": {"jdoe": [time.monotonic()] * revokes},
         }
     )
-    handler.request = SimpleNamespace(headers=HTTPHeaders({"Authorization": "token t"}), body=b"{}")
+    handler.request = SimpleNamespace(headers=HTTPHeaders({"Authorization": "token t"}), body=body)
+    return handler
+
+
+@pytest.mark.parametrize(("cls", "limited"), [(Refresh, True), (Revoke, False)])
+async def test_a_revoke_is_never_refused_because_of_other_calls(cls, limited):
+    # A revoke refused after a refresh would leave the old token valid.
+    handler = broker(cls, calls=BROKER_LIMIT)
     if limited:
         with pytest.raises(web.HTTPError) as e:
             await cls.prepare(handler)
         assert e.value.status_code == 429
     else:
         await cls.prepare(handler)
+
+
+async def test_revokes_have_a_limit_of_their_own():
+    handler = broker(Revoke, revokes=BROKER_LIMIT - 1)
+    await Revoke.prepare(handler)
+    with pytest.raises(web.HTTPError) as e:
+        await Revoke.prepare(handler)
+    assert e.value.status_code == 429
+    await Refresh.prepare(broker(Refresh, revokes=BROKER_LIMIT))
+
+
+async def test_a_token_longer_than_any_real_one_is_refused():
+    handler = broker(Revoke, body=json.dumps({"access_token": "x" * (FIELD_MAX + 1)}).encode())
+    await Revoke.prepare(handler)
+    with pytest.raises(web.HTTPError) as e:
+        handler.field("access_token")
+    assert e.value.status_code == 400
