@@ -307,7 +307,11 @@ class BrokerBase(PathOnlyLogs, web.RequestHandler):
         value = self.body.get(name)
         if not isinstance(value, str) or not value:
             raise web.HTTPError(400, f"{name} is required")
-        if len(value) > FIELD_MAX:
+        try:
+            size = len(value.encode())
+        except UnicodeEncodeError:  # a lone surrogate, which JSON allows
+            raise web.HTTPError(400, f"{name} is not text") from None
+        if size > FIELD_MAX:
             raise web.HTTPError(400, f"{name} is too long")
         return value
 

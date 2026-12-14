@@ -121,6 +121,17 @@ async def test_revokes_have_a_limit_of_their_own():
     await Refresh.prepare(broker(Refresh, revokes=BROKER_LIMIT))
 
 
+@pytest.mark.parametrize(
+    "value", ["\U0001f600" * (FIELD_MAX // 4 + 1), "\ud800"], ids=["utf8-bytes", "surrogate"]
+)
+async def test_a_field_is_measured_in_utf8_bytes(value):
+    handler = broker(Revoke, body=json.dumps({"access_token": value}).encode())
+    await Revoke.prepare(handler)
+    with pytest.raises(web.HTTPError) as e:
+        handler.field("access_token")
+    assert e.value.status_code == 400
+
+
 async def test_a_token_longer_than_any_real_one_is_refused():
     handler = broker(Revoke, body=json.dumps({"access_token": "x" * (FIELD_MAX + 1)}).encode())
     await Revoke.prepare(handler)
