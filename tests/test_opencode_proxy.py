@@ -76,6 +76,7 @@ def fake_handler(port):
         port=port,
         log=logging.getLogger("test"),
         get_request_headers_override=lambda: {"Authorization": "Basic secret"},
+        assistant=SimpleNamespace(unverified_listener=False),
     )
     handler.listener_is_ours = lambda: OpenCodeProxyHandler.listener_is_ours(handler)
     return handler
@@ -172,9 +173,17 @@ async def test_the_password_is_not_sent_when_the_listener_cannot_be_told(backend
     assert backend.seen == []
 
 
-async def test_a_system_that_cannot_tell_still_runs_the_probe(backend, monkeypatch):
+async def test_a_system_that_cannot_tell_gets_no_password(backend, monkeypatch):
     monkeypatch.setattr(opencode, "listener_uids", lambda address, port: None)
-    assert await probe(backend.port) is True
+    assert await probe(backend.port) is False
+    assert backend.seen == []
+
+
+async def test_unverified_listener_is_for_development_only(backend, monkeypatch):
+    monkeypatch.setattr(opencode, "listener_uids", lambda address, port: None)
+    handler = fake_handler(backend.port)
+    handler.assistant.unverified_listener = True
+    assert await OpenCodeProxyHandler._http_ready_func(handler, None) is True
     assert backend.seen == ["Basic secret"]
 
 

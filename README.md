@@ -588,7 +588,10 @@ Learned from the first deployment, for the single-user server's environment:
   and every proxied request checks it again (simpervisor restarts a launcher
   that fails on the same port with the same password): a port another user
   on the node holds is refused with 503, and a `/proc/net/tcp` that cannot be
-  read counts as not ready.
+  read counts as not ready. The server runs on Linux only: on a system without
+  `/proc/net/tcp` the owner cannot be told and the password is not sent,
+  unless `unverified_listener` is set, which the development harness does on
+  macOS (a single-user machine) and nothing else should.
 
 ## Development
 

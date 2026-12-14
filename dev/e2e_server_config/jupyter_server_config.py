@@ -14,6 +14,8 @@ c.AssistantServerExtension.opencode_cwd = os.path.join(run, "home", user, "assis
 c.AssistantServerExtension.creds_dir = os.path.join(run, "creds", user)
 c.AssistantServerExtension.client_id = "fake-client"
 c.AssistantServerExtension.user_domains = ["example.org"]
+# macOS has no /proc/net/tcp to tell who listens on the port.
+c.AssistantServerExtension.unverified_listener = sys.platform == "darwin"
 c.AssistantServerExtension.authority = "http://127.0.0.1:8600/tenant"
 c.AssistantServerExtension.scopes = {
     "aifapim": "api://gateway/access_as_user",

@@ -198,6 +198,12 @@ class AssistantServerExtension(ExtensionApp):
         help="Ports to choose from (LO-HI) on the user's publish address. Keep it apart "
         "from the launcher's own --serve range and below the kernel's ephemeral range.",
     ).tag(config=True)
+    unverified_listener = Bool(
+        False,
+        help="Send the web server's password even where the owner of the listening "
+        "port cannot be told (systems without /proc/net/tcp, such as macOS). For "
+        "development on a single-user machine only.",
+    ).tag(config=True)
     opencode_start_timeout = Int(90, help="Seconds to wait for the web server.").tag(config=True)
     require_signin = Bool(
         True,
