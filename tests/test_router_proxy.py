@@ -48,6 +48,7 @@ class FakeHandler:
         self.headers = {}
         self.delivered = delivered
         self.finished = False
+        self.status = None
         self.request = SimpleNamespace(
             method="GET",
             body=b"",
@@ -60,8 +61,8 @@ class FakeHandler:
     def finish(self):
         self.finished = True
 
-    def set_status(self, *_):
-        pass
+    def set_status(self, status, reason=None):
+        self.status = status
 
     def clear_header(self, _):
         pass
@@ -121,6 +122,61 @@ async def test_a_changed_page_cannot_be_reused_from_the_browser_cache():
     assert stream.body_cb(b"<body></body>") is None
     assert "ETag" not in handler.headers and "Last-Modified" not in handler.headers
     assert handler.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        ["Content-Type: text/html", "Content-Encoding: gzip"],
+        ["Content-Type: text/javascript"],
+        ["Content-Type: application/json"],
+    ],
+)
+async def test_no_reply_can_be_kept_by_the_browser(headers):
+    handler = FakeHandler()
+    caching = [
+        "Cache-Control: public, max-age=31536000, immutable",
+        "Expires: Thu, 01 Jan 2099 00:00:00 GMT",
+        "Age: 5",
+        'ETag: "abc"',
+        "Last-Modified: Thu, 01 Jan 2026 00:00:00 GMT",
+    ]
+    await relay(headers + caching, [b"x"], handler=handler)
+    assert handler.headers["Cache-Control"] == "no-store"
+    for name in ("Expires", "Age", "ETag", "Last-Modified"):
+        assert name not in handler.headers
+
+
+@pytest.mark.parametrize(("upstream", "sent"), [(301, 302), (308, 307), (302, 302), (200, 200)])
+def test_a_redirect_without_a_body_is_not_kept_either(upstream, sent):
+    handler = FakeHandler()
+    stream = _Stream(handler)
+    stream.header_cb(f"HTTP/1.1 {upstream} X\r\n")
+    stream.header_cb("Location: /elsewhere\r\n")
+    stream.header_cb("Cache-Control: max-age=31536000\r\n")
+    stream.flush_headers()
+    assert handler.status == sent
+    assert handler.headers["Cache-Control"] == "no-store"
+
+
+def test_conditional_requests_are_not_passed_on():
+    request = SimpleNamespace(
+        headers=httputil.HTTPHeaders(
+            {
+                "If-None-Match": '"abc"',
+                "If-Modified-Since": "x",
+                "If-Range": '"abc"',
+                "Accept": "*/*",
+            }
+        ),
+        remote_ip="192.0.2.1",
+        protocol="https",
+        host="assistant.example",
+    )
+    headers = proxy._forward_headers(request, "user-token")
+    assert "Accept" in headers
+    for name in ("If-None-Match", "If-Modified-Since", "If-Range"):
+        assert name not in headers
 
 
 async def test_other_replies_stream_unchanged():
@@ -411,7 +467,7 @@ def test_upstream_cannot_set_a_cookie():
         ),
     )
     _Stream.flush_headers(stream)
-    assert set_headers == ["Content-Type"]
+    assert set_headers == ["Content-Type", "Cache-Control"]
 
 
 @pytest.mark.parametrize(

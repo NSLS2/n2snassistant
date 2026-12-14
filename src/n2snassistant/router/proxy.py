@@ -30,6 +30,14 @@ MAX_BODY = 1 << 31
 # The most of an HTML page held back to add the home link to; a larger page is
 # sent as it is, without the link, so one user's page cannot fill the router's memory.
 HOLD_MAX = 8 << 20
+# Caching headers from upstream are replaced: every reply is "no-store", so
+# nothing the backend sent outlives the session it was sent in.
+CACHE_HEADERS = {"cache-control", "expires", "age", "etag", "last-modified", "pragma"}
+# Conditional requests are not passed on: a 304 would let the browser reuse a
+# copy stored before.
+CONDITIONAL_HEADERS = {"if-none-match", "if-modified-since", "if-range"}
+# Permanent redirects are remembered by the browser; temporary ones are not.
+TEMPORARY = {301: 302, 308: 307}
 # Unsent WebSocket bytes allowed per direction (one larger message still passes).
 PENDING_MAX = 64 << 20
 FRAME_COST = 1024
@@ -68,17 +76,20 @@ class _Stream:
 
     def flush_headers(self):
         h = self.handler
-        h.set_status(self.status, self.reason or None)
+        status = TEMPORARY.get(self.status)
+        h.set_status(status or self.status, None if status else self.reason or None)
         h.clear_header("Content-Type")
         h.clear_header("Server")
         for name, value in self.headers.get_all():
             # A header from upstream (code in the sandbox) must not act on the
             # router's own cookies and pages (urls.DROPPED_RESPONSE_HEADERS).
-            if name.lower() in HOP_BY_HOP or name.lower() == "content-length":
+            lower = name.lower()
+            if lower in HOP_BY_HOP or lower == "content-length" or lower in CACHE_HEADERS:
                 continue
             value = response_header(name, value)
             if value is not None:
                 h.set_header(name, value)
+        h.set_header("Cache-Control", "no-store")
 
     def body_cb(self, chunk: bytes):
         if not getattr(self, "_headers_sent", False):
@@ -86,12 +97,6 @@ class _Stream:
             plain = self.headers.get("Content-Encoding", "identity").lower() == "identity"
             if self.add_html and html and plain:
                 self.held = []
-                # The page is changed: a validator of the original would let
-                # the browser reuse an old copy (a 304) without the addition.
-                for name in ("ETag", "Last-Modified", "Cache-Control"):
-                    if name in self.headers:
-                        del self.headers[name]
-                self.headers["Cache-Control"] = "no-store"
             self.flush_headers()
             self._headers_sent = True
         if self.held is not None:
@@ -131,6 +136,8 @@ def _forward_headers(request: httputil.HTTPServerRequest, token: str):
         # the request is authenticated with the user's Hub token.
         if lower in HOP_BY_HOP or lower in ("host", "authorization", "content-length", "cookie"):
             continue
+        if lower in CONDITIONAL_HEADERS:
+            continue
         if lower == "referer":
             value = without_token_url(value)
         headers.add(name, value)
@@ -158,12 +165,8 @@ async def proxy_http(
     client = SimpleAsyncHTTPClient(force_instance=True, max_body_size=MAX_BODY)
     headers = _forward_headers(request, token)
     if add_html:
-        # Uncompressed, so the HTML can be changed, and always the whole page:
-        # a 304 has no body to change and the browser would show its own copy.
+        # Uncompressed, so the HTML can be changed.
         headers["Accept-Encoding"] = "identity"
-        for name in ("If-None-Match", "If-Modified-Since"):
-            if name in headers:
-                del headers[name]
     req = httpclient.HTTPRequest(
         url,
         method=request.method,

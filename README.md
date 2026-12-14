@@ -306,14 +306,19 @@ A page load of the web UI gets a small bar (bottom right, `home_link()` in
 `/`, and **Connections**, to its `/_assistant/connections`, on the router's own
 host name. The router adds them before
 `</body>` of an uncompressed HTML reply to a top-level page load, and asks
-OpenCode for that reply uncompressed and in full (no `If-None-Match` or
-`If-Modified-Since`, so never a `304`, which has no page to add them to); the
-changed page goes out with `Cache-Control: no-store` and without the `ETag`
-and `Last-Modified` of the original. A page larger than 8 MiB (`HOLD_MAX` in
+OpenCode for that reply uncompressed. A page larger than 8 MiB (`HOLD_MAX` in
 `router/proxy.py`) is sent as it is, without the buttons, so one user's page
 cannot fill the router's memory. Nothing else is changed. OpenCode's
 Content-Security-Policy allows inline styles but no outside script, so they are
 plain links.
+
+Nothing from the web UI is kept by the browser: every proxied reply goes out
+with `Cache-Control: no-store` in place of the caching headers OpenCode sent
+(`Cache-Control`, `Expires`, `Age`, `ETag`, `Last-Modified`, `Pragma`), a
+permanent redirect (`301`, `308`) as the matching temporary one, and the
+browser's conditional headers (`If-None-Match`, `If-Modified-Since`,
+`If-Range`) are not passed on, so OpenCode never answers `304`. A reply is
+therefore always the one OpenCode sends now, for the session that asked.
 
 The router reads a reply from OpenCode only as fast as the browser takes it
 (a large download to a slow browser waits in OpenCode, not in the router), and
