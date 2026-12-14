@@ -168,6 +168,12 @@ sequenceDiagram
   the server again for every new server start, so a new batch job always
   gets a fresh sign-in; the refresh token lives only in that job's holder
   process and is gone with it.
+- The Entra account must be the Hub user's: the id token's
+  `preferred_username` (`verify_claim`) must be `<Hub user name>@<domain>`,
+  with the domain one of `AssistantServerExtension.user_domains`, compared
+  without case. Any other name (another domain, a guest's) is refused with
+  `wrong_account` and no token is kept; an empty `user_domains` accepts no
+  one. The Microsoft 365 connection checks the same.
 - An API on which the user holds no role (Entra AADSTS50105, answered as
   `invalid_grant`) is not a failure, as in `n2c-token`: its token file stays
   empty, it is listed under `no_access` in `/assistant/status`, the other

@@ -31,6 +31,7 @@ c.AssistantServerExtension.launcher = [sys.executable, os.path.join(here, "fake_
 c.AssistantServerExtension.opencode_cwd = os.path.join(run, "project")
 c.AssistantServerExtension.creds_dir = os.path.join(run, "creds")
 c.AssistantServerExtension.client_id = "fake-client"
+c.AssistantServerExtension.user_domains = ["example.org"]
 c.AssistantServerExtension.authority = "http://127.0.0.1:8600/tenant"
 c.AssistantServerExtension.scopes = {
     "aifapim": "api://gateway/access_as_user",

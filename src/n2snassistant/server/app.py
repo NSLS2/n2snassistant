@@ -11,6 +11,7 @@ servers read), for example:
     }
     c.AssistantServerExtension.redirect_uri = "https://assistant.example.org/_assistant/callback"
     c.AssistantServerExtension.creds_dir = "/run/example/{uid}/{job}/creds"
+    c.AssistantServerExtension.user_domains = ["example.org"]
 
 The sign-in is off until `client_id` is set; OpenCode then relies on whatever
 its managed configuration provides (an API key).
@@ -87,7 +88,12 @@ class AssistantServerExtension(ExtensionApp):
     ).tag(config=True)
     verify_claim = Unicode(
         "preferred_username",
-        help="Id-token claim whose local part must equal the Hub user name.",
+        help="Id-token claim that must be the Hub user name at one of user_domains.",
+    ).tag(config=True)
+    user_domains = List(
+        Unicode(),
+        help="Domains (the part after the @) an Entra name may have: the claim "
+        "must be <Hub user name>@<one of these>. Empty: no sign-in is accepted.",
     ).tag(config=True)
     min_ttl = Int(30 * 60, help="Refresh a token when less than this many seconds remain.").tag(
         config=True
@@ -265,6 +271,7 @@ class AssistantServerExtension(ExtensionApp):
                 "min_ttl": self.min_ttl,
                 "refresh_interval": self.refresh_interval,
                 "verify_claim": self.verify_claim,
+                "user_domains": list(self.user_domains),
             }
             providers = {}
             parsed = urllib.parse.urlparse(self.redirect_uri)
