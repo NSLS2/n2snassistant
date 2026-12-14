@@ -1049,6 +1049,11 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
         cache[cache_key] = time.monotonic() + self.conf.signin_cache_seconds
         return True
 
+    def compute_etag(self):
+        # Tornado would otherwise add its own ETag at finish() and answer the
+        # browser's If-None-Match with a 304: a reply is always sent whole.
+        return None
+
     def target(self, path: str) -> str:
         return self.hub.server_url(self.user_name, opencode_path(path, self.request.query))
 

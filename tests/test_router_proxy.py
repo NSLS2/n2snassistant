@@ -261,6 +261,36 @@ async def streaming_backend():
     server.stop()
 
 
+@pytest.mark.parametrize("cls", [OpenCode, web.RequestHandler])
+async def test_a_web_ui_page_is_never_answered_304_by_the_router(cls):
+    class Page(cls):
+        async def prepare(self):
+            pass
+
+        async def get(self):
+            self.write(b"<body>x</body>")
+
+    sock, port = bind_unused_port()
+    server = HTTPServer(web.Application([("/", Page)]))
+    server.add_sockets([sock])
+    client = SimpleAsyncHTTPClient(force_instance=True)
+    try:
+        r = await client.fetch(
+            f"http://127.0.0.1:{port}/", headers={"If-None-Match": "*"}, raise_error=False
+        )
+    finally:
+        client.close()
+        server.stop()
+    # Tornado's own default answers 304; the web UI handler does not.
+    assert r.code == (200 if cls is OpenCode else 304)
+
+
+async def test_text_websocket_messages_count_their_utf8_bytes():
+    peer = StalledPeer()
+    WebSocketRelay(peer)._forward("browser", peer, "\U0001f600" * 10)
+    assert proxy.totals["pending"] == 40 + FRAME_COST
+
+
 def stream_through(url, handler):
     stream = _Stream(handler)
     client = SimpleAsyncHTTPClient(force_instance=True)

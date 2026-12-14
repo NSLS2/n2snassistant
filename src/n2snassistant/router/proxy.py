@@ -271,7 +271,9 @@ class WebSocketRelay:
         otherwise make the router buffer without limit."""
         # Every frame costs the router a future and a callback too, so an empty
         # message counts as well.
-        size = len(message) + FRAME_COST
+        # Bytes as queued: a text message is sent as UTF-8.
+        payload = message.encode() if isinstance(message, str) else message
+        size = len(payload) + FRAME_COST
         if self.pending[side] and self.pending[side] + size > PENDING_MAX:
             self.handler.close(code=1009, reason="peer is not reading")
             self.close()
