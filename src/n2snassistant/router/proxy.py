@@ -187,6 +187,10 @@ def _forward_headers(request: httputil.HTTPServerRequest, token: str):
             continue
         if lower in CONDITIONAL_HEADERS:
             continue
+        # A range asked for only if the copy is unchanged (If-Range, dropped
+        # above) would otherwise be sent from a newer one: the whole reply instead.
+        if lower == "range" and "If-Range" in request.headers:
+            continue
         if lower == "referer":
             value = without_token_url(value)
         headers.add(name, value)

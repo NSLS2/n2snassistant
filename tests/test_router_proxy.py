@@ -187,6 +187,20 @@ def test_conditional_requests_are_not_passed_on():
         assert name not in headers
 
 
+@pytest.mark.parametrize(("if_range", "kept"), [(True, False), (False, True)])
+def test_a_range_on_condition_becomes_the_whole_reply(if_range, kept):
+    sent = {"Range": "bytes=100-"}
+    if if_range:
+        sent["If-Range"] = '"abc"'
+    request = SimpleNamespace(
+        headers=httputil.HTTPHeaders(sent),
+        remote_ip="192.0.2.1",
+        protocol="https",
+        host="assistant.example",
+    )
+    assert ("Range" in proxy._forward_headers(request, "user-token")) is kept
+
+
 async def test_other_replies_stream_unchanged():
     assert await relay(["Content-Type: application/json"], [b"{}"]) == b"{}"
     gz = await relay(["Content-Type: text/html", "Content-Encoding: gzip"], [b"\x1f\x8b"])

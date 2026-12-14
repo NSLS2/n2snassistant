@@ -335,7 +335,8 @@ with `Cache-Control: no-store` in place of the caching headers OpenCode sent
 (`Cache-Control`, `Expires`, `Age`, `ETag`, `Last-Modified`, `Pragma`), a
 permanent redirect (`301`, `308`) as the matching temporary one, and the
 browser's conditional headers (`If-None-Match`, `If-Modified-Since`,
-`If-Range`) are not passed on; a `304` from OpenCode is answered `502`. The
+`If-Range`) are not passed on (with `If-Range`, neither is its `Range`, so the
+whole reply comes back); a `304` from OpenCode is answered `502`. The
 hand-off that starts a web UI session (`/_assistant/enter`) also sends
 `Clear-Site-Data: "cache"`, so a session starts with nothing the browser kept
 for the host name. A reply is therefore always the one OpenCode sends now, for
