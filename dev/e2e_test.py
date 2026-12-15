@@ -306,6 +306,9 @@ def main() -> int:
         and r.headers["Location"] == OPEN + "?" + urllib.parse.urlencode({"next": "/s/x?y=1"}),
         r.headers.get("Location"),
     )
+    for name in ("www", "a" * 19, "x." + "a" * 20):
+        r = s.get(f"http://{name}.localhost:8700/", headers={"Accept": "text/html"})
+        check(f"{name}.<web UI host> is nobody's", r.status_code == 404, r.status_code)
     other = "http://" + "a" * 20 + ".localhost:8700"
     r = s.get(other + "/api/info", headers={"Sec-Fetch-Mode": "cors", "Accept": "*/*"})
     check("another web UI host name is not this user's", r.status_code == 403, r.status_code)

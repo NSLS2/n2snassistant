@@ -1,4 +1,4 @@
-"""Router request handlers, on two host names (see the README, "Two host names").
+"""Router request handlers, on several host names (see the README, "Host names").
 
 The router's own host name (--public-url):
 
@@ -58,7 +58,8 @@ SIGNIN_COOKIE = "assistant-signin"
 # The web UI's session on its own host name (see Enter and OpenCode): a random
 # id; the router keeps what it stands for (settings["sessions"]).
 UI_COOKIE = "assistant-ui"
-# Web UI sessions one user may hold at once (one per browser that opened it).
+# Web UI sessions one user may hold at once (one per browser: a new hand-off
+# replaces the browser's own).
 SESSIONS_PER_USER = 16
 # The web UI's host name for one user: a label of this many characters
 # (ui_label) in front of the --ui-url host name.
@@ -986,9 +987,14 @@ class Enter(PathOnlyLogs, web.RequestHandler):
         ):
             return self.redirect(f"{conf.public_url}/")
         user, token, next_url, _, _, minted = entry
+        name, _ = ui_cookie(self.request)
         # The browser gets only an id; the Hub token stays here. Dated from the
         # ticket, so a Sign out after it was minted counts.
         sessions = self.settings["sessions"]
+        # This browser's earlier session here is replaced, not kept beside it.
+        earlier = self.get_secure_cookie(name, max_age_days=UI_SESSION_DAYS)
+        if earlier:
+            sessions.pop(earlier.decode(), None)
         expired = time.time() - UI_SESSION_DAYS * 86400
         for old in [sid for sid, e in sessions.items() if e[2] < expired]:
             del sessions[old]
@@ -997,7 +1003,6 @@ class Enter(PathOnlyLogs, web.RequestHandler):
             del sessions[old]
         sid = secrets.token_urlsafe(32)
         sessions[sid] = (user, token, minted)
-        name, _ = ui_cookie(self.request)
         self.set_secure_cookie(
             name,
             sid,
@@ -1023,10 +1028,24 @@ class UiHome(PathOnlyLogs, web.RequestHandler):
     def get(self, path):
         if not is_navigation(self.request):
             raise web.HTTPError(404)
+        # Left by versions that served every user's web UI here: their session
+        # cookie (which held the Hub token) and the storage they shared.
+        for base in (UI_COOKIE, UI_NONCE_COOKIE):
+            cookie, https = ui_cookie(self.request, base)
+            self.clear_cookie(cookie, path="/", secure=https, samesite="Lax")
+        self.set_header("Clear-Site-Data", '"storage"')
         query = without_token(self.request.query)
         next_url = local_path("/" + path + ("?" + query if query else ""))
         conf = self.settings["assistant"]
         self.redirect(f"{conf.public_url}{OPEN_URL}?" + urllib.parse.urlencode({"next": next_url}))
+
+
+class NotHere(PathOnlyLogs, web.RequestHandler):
+    """Any other name below --ui-url's host name: neither a user's web UI nor
+    the router's pages."""
+
+    def prepare(self):
+        raise web.HTTPError(404)
 
 
 class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):

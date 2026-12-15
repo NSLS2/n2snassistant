@@ -922,7 +922,7 @@ async def test_only_a_get_of_an_asset_counts_as_one(method, path, headers, kind)
     assert handler.kind == kind
 
 
-def enter_handler(ticket, nonce, tickets, user="jdoe", sessions=None):
+def enter_handler(ticket, nonce, tickets, user="jdoe", sessions=None, earlier=None):
     sent = {}
     handler = object.__new__(Enter)
     handler.request = SimpleNamespace(
@@ -937,7 +937,9 @@ def enter_handler(ticket, nonce, tickets, user="jdoe", sessions=None):
         }
     )
     handler.get_argument = lambda name, default="": {"ticket": ticket}.get(name, default)
-    handler.get_secure_cookie = lambda name, max_age_days=None: nonce
+    handler.get_secure_cookie = lambda name, max_age_days=None: (
+        nonce if name.endswith("-nonce") else earlier
+    )
     handler.clear_cookie = lambda *a, **k: None
     handler.set_secure_cookie = lambda name, value, **kw: sent.update(cookie=name, value=value)
     handler.set_header = lambda k, v: sent.setdefault("headers", {}).update({k: v})
@@ -1287,15 +1289,30 @@ def test_the_bare_web_ui_host_sends_a_page_load_on_through_open(headers, to):
     from n2snassistant.router.handlers import UiHome
 
     handler = object.__new__(UiHome)
-    handler.request = SimpleNamespace(query="a=1&token=x", headers=httputil.HTTPHeaders(headers))
+    handler.request = SimpleNamespace(
+        protocol="https", query="a=1&token=x", headers=httputil.HTTPHeaders(headers)
+    )
     handler.application = SimpleNamespace(
         settings={"assistant": SimpleNamespace(public_url="https://assistant.example.org")}
     )
-    sent = {}
+    sent = {"cleared": []}
     handler.redirect = lambda url: sent.update(to=url)
+    handler.clear_cookie = lambda name, **kw: sent["cleared"].append(name)
+    handler.set_header = lambda k, v: sent.update({k: v})
     if to is None:
         with pytest.raises(web.HTTPError):
             UiHome.get(handler, "s/x")
     else:
         UiHome.get(handler, "s/x")
         assert sent["to"] == to
+        # What versions that served every user here left behind goes.
+        assert sent["cleared"] == ["__Host-assistant-ui", "__Host-assistant-ui-nonce"]
+        assert sent["Clear-Site-Data"] == '"storage"'
+
+
+def test_a_new_hand_off_replaces_the_browsers_own_session():
+    bind = hashlib.sha256(b"n0nce").hexdigest()
+    sessions = {"mine": ("jdoe", "t", time.time()), "other": ("jdoe", "t", time.time())}
+    ticket = {"good": ("jdoe", "t", "/", time.monotonic() + 60, bind, time.time())}
+    sent = enter_handler("good", b"n0nce", ticket, sessions=sessions, earlier=b"mine")
+    assert set(sessions) == {"other", sent["value"]}

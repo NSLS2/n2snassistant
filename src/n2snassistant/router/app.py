@@ -69,6 +69,7 @@ from .handlers import (
     HubHome,
     Landing,
     Logout,
+    NotHere,
     OAuthCallback,
     Open,
     OpenCode,
@@ -407,6 +408,9 @@ def make_app(args: argparse.Namespace) -> web.Application:
             (r"/(.*)", OpenCode),
         ],
     )
+    # Any other name below it (the wildcard DNS name and certificate cover
+    # them): not the router's pages.
+    app.add_handlers(rf".*\.{ui_host}$", [(r"/.*", NotHere)])
     return app
 
 

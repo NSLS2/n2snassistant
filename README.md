@@ -16,10 +16,11 @@ not provide.
 
 - `opencode2 serve` cannot run under a path prefix (its page loads
   `/_assets/...` and builds API URLs from the page origin), so it cannot live
-  at `/user/<name>/<server>/...` like other proxied apps. The router gives it a
-  host name of its own and maps every request to the user's server. The
+  at `/user/<name>/<server>/...` like other proxied apps. The router gives each
+  user's web UI a host name of their own and maps every request to the user's
+  server. The
   router's own pages, OAuth callbacks and cookies are on a second host name,
-  which OpenCode never shares (see "Two host names").
+  which OpenCode never shares (see "Host names").
 - jupyter-server-proxy connects to `localhost` only; the sandbox publishes on
   a per-user loopback address (`127.H1.H2.1`, a function of the uid). The
   extension's handler connects there and adds the server's password, which the
@@ -226,9 +227,9 @@ sequenceDiagram
   signs the user in again. Stop on the Server page ends the server, its
   tokens and its connections.
 
-## Two host names
+## Host names
 
-The router answers two host names, on one port:
+The router answers these host names, on one port:
 
 - **The router's** (`--public-url`, for example `assistant.example.org`): the
   landing, Server and Connections pages, every `/_assistant/` route and OAuth
@@ -254,7 +255,9 @@ The router answers two host names, on one port:
   web UI session back through Open). A page load without one, or with the
   server stopped or the Assistant sign-in due, goes back to Open on the
   router's host name. On `--ui-url`'s own host name there is no web UI: a page
-  load goes to Open, which sends the browser on to the user's own.
+  load goes to Open, which sends the browser on to the user's own, and drops
+  the cookies and storage earlier versions left there. Any other name below
+  it is a 404.
 
 **Open the assistant** starts on the user's web UI host name:
 `<user's ui url>/_assistant/enter?next=PATH` sets a nonce in a short-lived
