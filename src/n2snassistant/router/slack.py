@@ -112,8 +112,9 @@ class SlackApp(Provider):
             data = json.loads(resp.body or b"{}")
         except ValueError:
             raise ProviderError("bad_answer", f"Slack's {method} did not answer JSON") from None
-        if not isinstance(data, dict):
-            raise ProviderError("bad_answer", f"Slack's {method} did not answer an object")
+        # Every Slack answer says ok, true or false; one without it says nothing.
+        if not isinstance(data, dict) or not isinstance(data.get("ok"), bool):
+            raise ProviderError("bad_answer", f"Slack's {method} did not answer as Slack does")
         return data
 
     async def _who(self, access: str) -> dict:

@@ -519,6 +519,7 @@ class Logout(Base):
     @web.authenticated
     async def post(self):
         failed = ""
+        stopped = ", and OpenCode stopped"
         # Sign the user out of the assistant on their server too (the holder
         # forgets the refresh token and empties the token files), then drop
         # this service's cookies. Connections (GitHub, Slack, Microsoft 365) are
@@ -540,10 +541,11 @@ class Logout(Base):
             )
         except HubError as e:
             app_log.warning("assistant logout on the server failed: %r", e.message)
+            stopped = ""
             failed = (
                 "<p>Your server could not be signed out "
-                f"(<code>{xhtml_escape(e.message)}</code>), so its tokens and "
-                "connections stay until it stops. Stop it on the "
+                f"(<code>{xhtml_escape(e.message)}</code>), so OpenCode, its tokens "
+                "and connections may still be there until it stops. Stop it on the "
                 "<a href='/_assistant/server'>Server page</a>.</p>"
             )
         cache = self.settings["signin_cache"]
@@ -570,7 +572,7 @@ class Logout(Base):
         hub_logout = self.conf.hub_url.rstrip("/") + "/hub/logout"
         self.page(
             "Signed out",
-            "<p>Signed out of the assistant, and OpenCode stopped. Your server keeps "
+            f"<p>Signed out of the assistant{stopped}. Your server keeps "
             "running; the assistant asks before signing you in again. To end the "
             "server, its tokens and connections, Stop it on the "
             "<a href='/_assistant/server'>Server page</a>.</p>"
