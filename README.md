@@ -341,12 +341,14 @@ exception is a whole (`200`) reply to a `GET` below `/_assets/`, the web UI's
 scripts and styles, whose names carry a hash of their content: the router sends
 `Cache-Control: private, max-age=31536000, immutable` itself for those
 (`ASSET_CACHE` in `router/proxy.py`), never what OpenCode sent, and adds
-`Vary: Cookie`, so a copy is reused only with the session cookie that fetched
-it and a fetch of an earlier session that ends after the hand-off cannot serve a
-new one. A page load after the first then needs few of its hundred or so
-files. The hand-off that starts a web UI session (`/_assistant/enter`) also
-sends `Clear-Site-Data: "cache"`, so a session starts with nothing the browser
-kept for the host name, assets included. A reply is therefore always the one
+`Vary: Cookie, Service-Worker`, so a copy is reused only with the session
+cookie that fetched it (a fetch of an earlier session that ends after the
+hand-off cannot serve a new one) and never for the request of a service worker
+script, which the router refuses and a cached copy would not reach. A page
+load after the first then needs few of its hundred or so files. The hand-off
+that starts a web UI session (`/_assistant/enter`) also sends
+`Clear-Site-Data: "cache"`, so a session starts with nothing the browser kept
+for the host name, assets included. A reply is therefore always the one
 OpenCode sends now, for the session that asked.
 
 The router reads a reply from OpenCode only as fast as the browser takes it

@@ -135,15 +135,18 @@ class _Stream:
                 h.set_header(name, value)
         if self.cache and self.status == 200:
             h.set_header("Cache-Control", ASSET_CACHE)
-            # A copy is reused only by the session whose cookie fetched it: a
+            # A copy is reused only by the session whose cookie fetched it (a
             # fetch of an earlier session that ends after Enter cleared the cache
-            # cannot serve a new one.
+            # cannot serve a new one), and never for a service worker script,
+            # which the router refuses (OpenCode.prepare): a cached copy
+            # registered with updateViaCache "all" would not reach it.
             vary = [v.strip() for line in self.headers.get_list("Vary") for v in line.split(",")]
             vary = [v for v in vary if v]
             if "*" in vary:
                 vary = ["*"]
-            elif not any(v.lower() == "cookie" for v in vary):
-                vary.append("Cookie")
+            else:
+                have = {v.lower() for v in vary}
+                vary += [v for v in ("Cookie", "Service-Worker") if v.lower() not in have]
             h.set_header("Vary", ", ".join(vary))
         else:
             h.set_header("Cache-Control", "no-store")

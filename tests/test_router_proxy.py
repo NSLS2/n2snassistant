@@ -178,13 +178,17 @@ async def test_an_asset_is_kept_by_the_browser_with_the_routers_own_header():
 @pytest.mark.parametrize(
     ("upstream", "sent"),
     [
-        ([], "Cookie"),
-        (["Vary: Accept-Encoding"], "Accept-Encoding, Cookie"),
-        (["Vary: Accept-Encoding", "Vary: Origin, cookie"], "Accept-Encoding, Origin, cookie"),
+        ([], "Cookie, Service-Worker"),
+        (["Vary: Accept-Encoding"], "Accept-Encoding, Cookie, Service-Worker"),
+        (
+            ["Vary: Accept-Encoding", "Vary: Origin, cookie"],
+            "Accept-Encoding, Origin, cookie, Service-Worker",
+        ),
+        (["Vary: service-worker"], "service-worker, Cookie"),
         (["Vary: *"], "*"),
     ],
 )
-async def test_an_asset_is_reused_only_with_the_cookie_that_fetched_it(upstream, sent):
+async def test_an_asset_is_reused_only_with_its_cookie_and_never_as_a_worker_script(upstream, sent):
     handler = await asset_reply(200, True, upstream)
     assert handler.headers["Vary"] == sent
 

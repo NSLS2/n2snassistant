@@ -300,8 +300,8 @@ def main() -> int:
         r.headers.get("Cache-Control"),
     )
     check(
-        "... and reused only with the cookie that fetched it",
-        "cookie" in r.headers.get("Vary", "").lower(),
+        "... and reused only with the cookie that fetched it, never as a worker script",
+        {"cookie", "service-worker"} <= {v.strip().lower() for v in r.headers["Vary"].split(",")},
         r.headers.get("Vary"),
     )
     r = s.get(UI + "/api/info", headers=api)
