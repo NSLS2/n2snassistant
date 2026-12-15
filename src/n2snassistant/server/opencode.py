@@ -296,12 +296,17 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
     async def ensure_process(self):
         # The token holder creates the (empty) token files, and the launcher
         # bind-mounts them when the sandbox starts: the holder must be up
-        # before the launcher, whether or not the user has signed in yet.
+        # before the launcher. Where the sign-in is required, the sandbox
+        # starts only once it is done: a new job is signed out, and a request
+        # that is not a page load (an API call, a WebSocket) must not reach a
+        # sandbox the router has not let the user into yet.
         if self.assistant.holder is not None and "proc" not in self.state:
             try:
-                await self.assistant.holder.call("status")
+                status = await self.assistant.holder.call("status")
             except HolderError as e:
                 raise web.HTTPError(503, f"token holder unavailable: {e}") from None
+            if self.assistant.require_signin and not status.get("signed_in"):
+                raise web.HTTPError(403, "sign in to the assistant first, from its start page")
         # simpervisor restarts the launcher itself when it exits with an error.
         # After a clean exit (the sandbox stopped on its own) jupyter-server-proxy
         # would keep the dead handle for the life of the server and every later

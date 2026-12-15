@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import socket
@@ -275,3 +276,33 @@ def test_the_launcher_gets_none_of_the_jupyter_servers_credentials(tmp_path, mon
         launch.main([str(tmp_path), "true"])
     assert "JUPYTERHUB_API_TOKEN" not in seen and "JPY_API_TOKEN" not in seen
     assert seen["BWOPENCODE2_SERVE_PASSWORD"] == "kept"
+
+
+@pytest.mark.parametrize(
+    ("required", "signed_in", "starts"),
+    [(True, False, False), (True, True, True), (False, False, True)],
+)
+async def test_the_sandbox_starts_only_after_a_required_sign_in(
+    monkeypatch, required, signed_in, starts
+):
+    started = []
+
+    async def parent(self):
+        started.append(True)
+
+    async def status(op, **fields):
+        return {"signed_in": signed_in}
+
+    monkeypatch.setattr(opencode.SuperviseAndProxyHandler, "ensure_process", parent)
+    handler = object.__new__(OpenCodeProxyHandler)
+    handler.state = {"proc_lock": asyncio.Lock()}
+    handler.assistant = SimpleNamespace(
+        holder=SimpleNamespace(call=status), require_signin=required
+    )
+    if starts:
+        await OpenCodeProxyHandler.ensure_process(handler)
+    else:
+        with pytest.raises(HTTPError) as e:
+            await OpenCodeProxyHandler.ensure_process(handler)
+        assert e.value.status_code == 403
+    assert started == ([True] if starts else [])

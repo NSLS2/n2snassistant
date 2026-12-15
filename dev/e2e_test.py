@@ -604,6 +604,12 @@ def main() -> int:
         if st.get("server") == "running":
             break
         time.sleep(1)
+    r = s.get(UI + "/api/env", headers=api, timeout=60)
+    check(
+        "before its sign-in, the new server's sandbox takes no API call (old UI session)",
+        r.status_code == 403,
+        f"{r.status_code} {r.text[:120]}",
+    )
     r = open_leg(s)
     check(
         "a new server needs a new sign-in (cache is per server)",

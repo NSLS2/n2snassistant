@@ -167,7 +167,11 @@ sequenceDiagram
   session from the Hub login lasts; one prompt otherwise). The router asks
   the server again for every new server start, so a new batch job always
   gets a fresh sign-in; the refresh token lives only in that job's holder
-  process and is gone with it.
+  process and is gone with it. Where the sign-in is required
+  (`require_signin`, on with `client_id`), the server starts the sandbox only
+  once the holder is signed in: any request before that, a page load or not,
+  is refused (403), so a web UI session from an earlier job cannot reach the
+  new job's sandbox ahead of its sign-in.
 - The Entra account must be the Hub user's: the id token's
   `preferred_username` (`verify_claim`) must be `<Hub user name>@<domain>`,
   with the domain one of `AssistantServerExtension.user_domains`, compared
