@@ -31,7 +31,8 @@ Ports used: 18000 (Hub proxy), 18001 (proxy API), 18081 (Hub), 8700 (router),
 
 Another account on the same machine can reach these loopback ports. The test
 Hub therefore takes only a password made for that run, and the smoke test
-sends its token only to a port this user holds, never on a command line.
+sends its token only to a port this user holds (on macOS, which has no
+`/proc/net/tcp`, the holder cannot be told), never on a command line.
 
 ## The publish address on macOS
 

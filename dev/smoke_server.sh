@@ -66,6 +66,7 @@ for _ in $(seq 1 100); do
     [[ $rc -eq 0 ]] && break
     sleep 0.2
 done
+[[ $rc -eq 0 ]] || { echo "port $SMOKE_PORT is not held by this user; no token sent" >&2; exit 1; }
 for _ in $(seq 1 50); do
     api -fs "${base}/api/status" > /dev/null 2>&1 && break
     sleep 0.2

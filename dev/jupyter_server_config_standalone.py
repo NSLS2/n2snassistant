@@ -22,6 +22,8 @@ c = get_config()  # noqa: F821
 c.ServerApp.identity_provider_class = FixedUser
 c.ServerApp.ip = "127.0.0.1"
 c.ServerApp.port = int(os.environ.get("SMOKE_PORT", "8899"))
+# That port or none: the smoke test checks who holds it before it sends the token.
+c.ServerApp.port_retries = 0
 c.ServerApp.open_browser = False
 c.ServerApp.token = os.environ["SMOKE_TOKEN"]
 c.ServerApp.root_dir = run
