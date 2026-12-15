@@ -7,6 +7,7 @@ import pytest
 from n2snassistant.router.connection_handlers import Disconnect, Renew
 from n2snassistant.router.handlers import Logout
 from n2snassistant.router.hub import BROKER_CALL_TIMEOUT, HOLDER_TIMEOUT, HubClient
+from n2snassistant.router.slack import AUTH_TEST_TIMEOUT
 from n2snassistant.server.holder import CONNECTION_TIMEOUT, ENTRA_TIMEOUT
 
 
@@ -30,9 +31,11 @@ async def test_a_hub_call_waits_30_seconds_unless_told_otherwise():
 
 
 def test_the_router_outwaits_what_the_server_can_take():
-    # The server's call to the router: the Hub-token check (30 s) and up to three provider
-    # calls (20 s each: Slack's code, its auth.test, and the revoke of a token it refuses).
-    assert CONNECTION_TIMEOUT > 30 + 3 * 20 and BROKER_CALL_TIMEOUT == CONNECTION_TIMEOUT
+    # The server's call to the router: the Hub-token check (30 s) and Slack's calls: the
+    # code or refresh (20 s), auth.test tried twice at most, and the revoke of a token
+    # it refuses (20 s).
+    assert CONNECTION_TIMEOUT > 30 + 20 + 2 * AUTH_TEST_TIMEOUT + 20
+    assert BROKER_CALL_TIMEOUT == CONNECTION_TIMEOUT
     # A sign-in: a code and four more APIs, one Entra request each.
     assert HOLDER_TIMEOUT > CONNECTION_TIMEOUT and HOLDER_TIMEOUT >= 5 * ENTRA_TIMEOUT
 

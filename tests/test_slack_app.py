@@ -145,6 +145,25 @@ async def test_a_refresh_for_another_install_is_refused_and_revoked(fake, instal
     assert len(fake.STATE["revoked"]) == 1
 
 
+async def test_a_brief_auth_test_failure_is_tried_once_more(fake):
+    app = _app(fake)
+    code, verifier = _code(fake)
+    first = await app.exchange(code, verifier)
+    fake.CONFIG["auth_test_busy"] = 1
+    second = await app.refresh(first["refresh_token"])
+    assert second["access_token"] and not fake.STATE["revoked"]
+
+
+async def test_a_token_that_cannot_be_checked_is_not_revoked(fake):
+    app = _app(fake)
+    code, verifier = _code(fake)
+    first = await app.exchange(code, verifier)
+    fake.CONFIG["auth_test_busy"] = 2
+    with pytest.raises(ProviderError) as e:
+        await app.refresh(first["refresh_token"])
+    assert e.value.error == "service_unavailable" and not fake.STATE["revoked"]
+
+
 async def test_a_refresh_whose_answer_is_lost_is_not_repeated(fake):
     app = _app(fake)
     code, verifier = _code(fake)

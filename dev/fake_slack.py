@@ -164,6 +164,10 @@ class AuthTest(Api):
     def post(self):
         if self.bearer() not in ACCESS:
             return self.refuse("invalid_auth")
+        # auth_test_busy=N: the next N calls answer as a Slack in trouble.
+        if CONFIG.get("auth_test_busy", 0) > 0:
+            CONFIG["auth_test_busy"] -= 1
+            return self.refuse("service_unavailable")
         self.answer(
             {
                 "ok": True,

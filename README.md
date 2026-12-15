@@ -579,7 +579,8 @@ organization whose tokens are accepted) on the router and
 router refuses, and revokes, a token for a single workspace or for another
 organization (`wrong_organization`: the page says to choose "An organization"),
 and one that does not expire; it checks the same on every refresh (`auth.test`
-with the new token) and revokes a new token that fails. Slack takes the code
+with the new token, tried once more after a brief failure) and revokes a new
+token that fails; one it could not check is not kept either. Slack takes the code
 exchange without the app's client secret (PKCE), but refuses a refresh without
 it for this web redirect (checked on 2026-12-05: `client_secret_needed`), so
 the router needs `N2SNASSISTANT_SLACK_CLIENT_SECRET`. Without it connecting

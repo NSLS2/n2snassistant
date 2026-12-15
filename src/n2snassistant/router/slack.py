@@ -40,6 +40,23 @@ SECRET_NEEDED = {
 # A revoke of a token that is already gone is as good as a revoke.
 GONE = {"token_revoked", "invalid_auth", "token_expired", "account_inactive"}
 EXPIRES_MAX = 12 * 3600
+# auth.test is tried twice at most; both tries fit in the broker's time budget
+# (tests/test_timeouts.py).
+AUTH_TEST_TIMEOUT = 8
+# Errors that say nothing about the token: the network, a rate limit, Slack's
+# own trouble.
+TRANSIENT = {
+    "unreachable",
+    "ratelimited",
+    "service_unavailable",
+    "internal_error",
+    "fatal_error",
+    "request_timeout",
+}
+
+
+def transient(error: str) -> bool:
+    return error in TRANSIENT or error.startswith("http_5")
 
 
 def token_source(data: dict) -> dict:
@@ -76,7 +93,9 @@ class SlackApp(Provider):
         self.url = url.rstrip("/")
         self.api_url = api_url.rstrip("/")
 
-    async def _call(self, method: str, form: dict | None = None, bearer: str = "", **auth) -> dict:
+    async def _call(
+        self, method: str, form: dict | None = None, bearer: str = "", timeout: float = 20, **auth
+    ) -> dict:
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
@@ -85,9 +104,44 @@ class SlackApp(Provider):
             "POST",
             body=urllib.parse.urlencode(form or {}),
             headers=headers,
+            timeout=timeout,
             **auth,
         )
-        return json.loads(resp.body or b"{}")
+        try:
+            data = json.loads(resp.body or b"{}")
+        except ValueError:
+            raise ProviderError("bad_answer", f"Slack's {method} did not answer JSON") from None
+        if not isinstance(data, dict):
+            raise ProviderError("bad_answer", f"Slack's {method} did not answer an object")
+        return data
+
+    async def _who(self, access: str) -> dict:
+        """auth.test for a new token, which must be an organization-wide
+        install in the configured organization. A brief failure is tried once
+        more (auth.test changes nothing); only a definite answer is a refusal
+        (`wrong_organization`, or Slack's own error)."""
+        for attempt in (1, 2):
+            try:
+                who = await self._call("auth.test", bearer=access, timeout=AUTH_TEST_TIMEOUT)
+            except ProviderError as e:
+                if attempt == 2 or not transient(e.error):
+                    raise
+                continue
+            if not who.get("ok"):
+                error = str(who.get("error", "auth_test_failed"))
+                if attempt == 1 and transient(error):
+                    continue
+                raise ProviderError(error, "auth.test failed")
+            if (
+                not who.get("is_enterprise_install")
+                or who.get("enterprise_id") != self.enterprise_id
+            ):
+                raise ProviderError(
+                    "wrong_organization",
+                    f"the token is not for the whole organization {self.enterprise_id}",
+                )
+            return who
+        raise ProviderError("auth_test_failed", "auth.test failed")
 
     async def _access(self, form: dict) -> dict:
         if self._secret:
@@ -152,13 +206,10 @@ class SlackApp(Provider):
                     f"{self.enterprise_id}",
                 )
             out = self._tokens(data)
-            who = await self._call("auth.test", bearer=access)
-            if not who.get("ok"):
-                raise ProviderError(str(who.get("error", "auth_test_failed")), "auth.test failed")
-            if who.get("enterprise_id") != self.enterprise_id:
-                raise ProviderError("wrong_organization", "auth.test names another organization")
-        except ProviderError:
-            await self._revoke_quietly(access)
+            who = await self._who(access)
+        except ProviderError as e:
+            if not transient(e.error):
+                await self._revoke_quietly(access)
             raise
         out["login"] = f"{who.get('user') or who.get('user_id')} in {org_name or org_id}"
         return out
@@ -174,19 +225,12 @@ class SlackApp(Provider):
         access = str(token_source(data).get("access_token", ""))
         try:
             out = self._tokens(data)
-            who = await self._call("auth.test", bearer=access)
-            if not who.get("ok"):
-                raise ProviderError(str(who.get("error", "auth_test_failed")), "auth.test failed")
-            if (
-                not who.get("is_enterprise_install")
-                or who.get("enterprise_id") != self.enterprise_id
-            ):
-                raise ProviderError(
-                    "wrong_organization",
-                    f"the token is not for the whole organization {self.enterprise_id}",
-                )
-        except ProviderError:
-            await self._revoke_quietly(access)
+            await self._who(access)
+        except ProviderError as e:
+            # A token that could not be checked is not revoked: nobody else
+            # has it, and Slack may simply have been slow.
+            if not transient(e.error):
+                await self._revoke_quietly(access)
             raise
         return out
 

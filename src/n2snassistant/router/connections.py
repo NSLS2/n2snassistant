@@ -31,7 +31,7 @@ class Provider:
         # the Hub's token checks need.
         self.http = AsyncHTTPClient(force_instance=True, max_clients=50)
 
-    async def _fetch(self, url: str, method: str, **kwargs):
+    async def _fetch(self, url: str, method: str, timeout: float = 20, **kwargs):
         headers = {"Accept": "application/json", "User-Agent": "n2snassistant-router"}
         headers.update(kwargs.pop("headers", {}))
         req = HTTPRequest(
@@ -39,7 +39,7 @@ class Provider:
             method=method,
             headers=headers,
             validate_cert=self.validate_cert,
-            request_timeout=20,
+            request_timeout=timeout,
             follow_redirects=False,
             allow_nonstandard_methods=True,
             **kwargs,
