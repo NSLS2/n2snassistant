@@ -336,25 +336,40 @@ with `Cache-Control: no-store` in place of the caching headers OpenCode sent
 permanent redirect (`301`, `308`) as the matching temporary one, and the
 browser's conditional headers (`If-None-Match`, `If-Modified-Since`,
 `If-Range`) are not passed on (with `If-Range`, neither is its `Range`, so the
-whole reply comes back); a `304` from OpenCode is answered `502`. The
-hand-off that starts a web UI session (`/_assistant/enter`) also sends
+whole reply comes back); a `304` from OpenCode is answered `502`. The one
+exception is a whole (`200`) reply to a `GET` below `/_assets/`, the web UI's
+scripts and styles, whose names carry a hash of their content: the router sends
+`Cache-Control: private, max-age=31536000, immutable` itself for those
+(`ASSET_CACHE` in `router/proxy.py`), never what OpenCode sent, and adds
+`Vary: Cookie, Service-Worker`, so a copy is reused only with the session
+cookie that fetched it (a fetch of an earlier session that ends after the
+hand-off cannot serve a new one) and never for the request of a service worker
+script, which the router refuses and a cached copy would not reach. A page
+load after the first then needs few of its hundred or so files. The hand-off
+that starts a web UI session (`/_assistant/enter`) also sends
 `Clear-Site-Data: "cache"`, so a session starts with nothing the browser kept
-for the host name. A reply is therefore always the one OpenCode sends now, for
-the session that asked.
+for the host name, assets included. A reply is therefore always the one
+OpenCode sends now, for the session that asked.
 
 The router reads a reply from OpenCode only as fast as the browser takes it
 (a large download to a slow browser waits in OpenCode, not in the router), and
 a browser that has gone ends the request to OpenCode at the next piece of data.
+When OpenCode fails after it has begun to answer (a timeout, a dropped
+connection), the router closes the browser's connection instead of finishing the
+reply, so a partial file is seen as incomplete and not kept.
 A WebSocket relays at most 16 MiB unsent in each direction (`PENDING_MAX`, also
 the largest message taken from OpenCode) before it is closed (`1009`), one
 user's WebSockets together at most 32 MiB and everyone's 256 MiB
 (`PENDING_TOTAL_MAX`; the one that would pass either is closed with `1013`, try
 again later). The router pings each browser WebSocket every 30 seconds and
-closes one that has not answered within 30. One user may have 64 requests and 16
-WebSockets open on the web UI's host name at once (`REQUESTS_PER_USER`,
-`WEBSOCKETS_PER_USER` in `router/handlers.py`); one more is refused with `429`.
-A request counts until its reply from OpenCode is over, even when the browser
-has gone. A request body may be 16 MiB (`--max-body-mb`) and must arrive
+closes one that has not answered within 30. One user may have 256 requests, 512
+asset requests (a `GET` below `/_assets/`, which are also ended after 60
+seconds, `ASSETS_PER_USER`, `ASSET_TIMEOUT`) and 64 WebSockets open on the web
+UI's host name at once (`REQUESTS_PER_USER`, `WEBSOCKETS_PER_USER` in
+`router/handlers.py`), each counted apart; one more is refused with `429`. A
+page load asks for about a hundred files at once, so the limits must stay well
+above that. A request counts until its reply from OpenCode is over, even when
+the browser has gone. A request body may be 16 MiB (`--max-body-mb`) and must arrive
 within 120 seconds. One user may have 8
 hand-offs under way (`TICKETS_PER_USER`).
 

@@ -39,6 +39,10 @@ CACHE_HEADERS = {"cache-control", "expires", "age", "etag", "last-modified", "pr
 # Conditional requests are not passed on: a 304 would let the browser reuse a
 # copy stored before.
 CONDITIONAL_HEADERS = {"if-none-match", "if-modified-since", "if-range"}
+# What the router itself sends for a page asset (`cache`): the file names carry a
+# hash of the content, so the browser may keep one until the next session starts
+# (Enter clears the browser's cache). Never for another path or status.
+ASSET_CACHE = "private, max-age=31536000, immutable"
 # Permanent redirects are remembered by the browser; temporary ones are not.
 TEMPORARY = {301: 302, 308: 307}
 # Unsent WebSocket bytes allowed per direction (one larger message still passes),
@@ -89,9 +93,10 @@ class _Stream:
     `add_html`, an uncompressed HTML reply is held back (up to HOLD_MAX) and sent
     whole with `add_html` added before </body>; anything else streams as usual."""
 
-    def __init__(self, handler: web.RequestHandler, add_html: bytes = b""):
+    def __init__(self, handler: web.RequestHandler, add_html: bytes = b"", cache: bool = False):
         self.handler = handler
         self.add_html = add_html
+        self.cache = cache
         self.held: list[bytes] | None = None
         self.held_size = 0
         self.gone = False
@@ -128,7 +133,23 @@ class _Stream:
             value = response_header(name, value)
             if value is not None:
                 h.set_header(name, value)
-        h.set_header("Cache-Control", "no-store")
+        if self.cache and self.status == 200:
+            h.set_header("Cache-Control", ASSET_CACHE)
+            # A copy is reused only by the session whose cookie fetched it (a
+            # fetch of an earlier session that ends after Enter cleared the cache
+            # cannot serve a new one), and never for a service worker script,
+            # which the router refuses (OpenCode.prepare): a cached copy
+            # registered with updateViaCache "all" would not reach it.
+            vary = [v.strip() for line in self.headers.get_list("Vary") for v in line.split(",")]
+            vary = [v for v in vary if v]
+            if "*" in vary:
+                vary = ["*"]
+            else:
+                have = {v.lower() for v in vary}
+                vary += [v for v in ("Cookie", "Service-Worker") if v.lower() not in have]
+            h.set_header("Vary", ", ".join(vary))
+        else:
+            h.set_header("Cache-Control", "no-store")
 
     def body_cb(self, chunk: bytes):
         if not getattr(self, "_headers_sent", False):
@@ -160,6 +181,11 @@ class _Stream:
         except iostream.StreamClosedError:
             self.gone = True
             raise httputil.HTTPInputError("the browser closed the connection") from None
+
+    @property
+    def streaming(self) -> bool:
+        """Data has gone to the browser: a page still held has not."""
+        return getattr(self, "_headers_sent", False) and self.held is None
 
     @property
     def user(self) -> str:
@@ -201,6 +227,13 @@ def _forward_headers(request: httputil.HTTPServerRequest, token: str):
     return headers
 
 
+def abort(handler: web.RequestHandler) -> None:
+    """The reply is cut short (the backend failed after the status line went
+    out): the connection is closed, not finished, so the browser sees a reply
+    that is incomplete and does not keep it."""
+    handler.request.connection.close()
+
+
 async def proxy_http(
     handler: web.RequestHandler,
     url: str,
@@ -209,12 +242,13 @@ async def proxy_http(
     validate_cert: bool = True,
     timeout: float = 24 * 3600,
     add_html: bytes = b"",
+    cache: bool = False,
 ):
     request = handler.request
     body = request.body
     if not body:
         body = b"" if request.method in ("POST", "PUT", "PATCH") else None
-    stream = _Stream(handler, add_html)
+    stream = _Stream(handler, add_html, cache)
     client = SimpleAsyncHTTPClient(force_instance=True, max_body_size=MAX_BODY)
     headers = _forward_headers(request, token)
     if add_html:
@@ -242,12 +276,16 @@ async def proxy_http(
         if stream.gone:
             # The browser left and the request to the backend was ended on purpose.
             return
+        if stream.streaming:
+            return abort(handler)
         # 599: connection problems; a backend error status is not raised
         # (raise_error=False) and has already been relayed.
         if e.code == 599:
             raise web.HTTPError(502, f"upstream unreachable: {e}") from None
         raise
     except (OSError, httpclient.HTTPError) as e:
+        if stream.streaming:
+            return abort(handler)
         raise web.HTTPError(502, f"upstream unreachable: {e}") from None
     finally:
         client.close()

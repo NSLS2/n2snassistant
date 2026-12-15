@@ -62,6 +62,16 @@ class Health(web.RequestHandler):
 class Asset(web.RequestHandler):
     def get(self):
         self.set_header("Content-Type", "application/javascript")
+        self.set_header("Cache-Control", "no-cache")
+        self.write("window.fakeOpencode = true;\n")
+
+
+class SlowAsset(web.RequestHandler):
+    """Stays open for a second, as a page load's many files do together."""
+
+    async def get(self):
+        await asyncio.sleep(1)
+        self.set_header("Content-Type", "application/javascript")
         self.write("window.fakeOpencode = true;\n")
 
 
@@ -151,6 +161,7 @@ def main() -> int:
             (r"/", Open),
             (r"/global/health", Health),
             (r"/_assets/app.js", Asset),
+            (r"/_assets/slow-\d+\.js", SlowAsset),
             (r"/sw.js", ServiceWorker),
             (r"/icons/prod/(.*)", Icons),
             (r"/favicon.ico", Icons),

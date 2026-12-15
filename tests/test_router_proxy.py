@@ -56,8 +56,10 @@ class FakeHandler:
         self.headers = {}
         self.delivered = delivered
         self.finished = False
+        self.closed = False
         self.status = None
         self.request = SimpleNamespace(
+            connection=SimpleNamespace(close=lambda: setattr(self, "closed", True)),
             method="GET",
             body=b"",
             headers=httputil.HTTPHeaders(),
@@ -153,6 +155,51 @@ async def test_no_reply_can_be_kept_by_the_browser(headers):
     assert handler.headers["Cache-Control"] == "no-store"
     for name in ("Expires", "Age", "ETag", "Last-Modified"):
         assert name not in handler.headers
+
+
+async def asset_reply(status, cache, headers=()):
+    handler = FakeHandler()
+    stream = _Stream(handler, cache=cache)
+    stream.header_cb(f"HTTP/1.1 {status} X\r\n")
+    for line in ("Content-Type: text/css", "Expires: Thu, 01 Jan 2099 00:00:00 GMT", *headers):
+        stream.header_cb(line + "\r\n")
+    stream.flush_headers()
+    return handler
+
+
+async def test_an_asset_is_kept_by_the_browser_with_the_routers_own_header():
+    handler = await asset_reply(200, True, ["Cache-Control: no-store", 'ETag: "abc"'])
+    assert handler.headers["Cache-Control"] == proxy.ASSET_CACHE
+    assert "private" in proxy.ASSET_CACHE and "immutable" in proxy.ASSET_CACHE
+    for name in ("Expires", "ETag"):
+        assert name not in handler.headers
+
+
+@pytest.mark.parametrize(
+    ("upstream", "sent"),
+    [
+        ([], "Cookie, Service-Worker"),
+        (["Vary: Accept-Encoding"], "Accept-Encoding, Cookie, Service-Worker"),
+        (
+            ["Vary: Accept-Encoding", "Vary: Origin, cookie"],
+            "Accept-Encoding, Origin, cookie, Service-Worker",
+        ),
+        (["Vary: service-worker"], "service-worker, Cookie"),
+        (["Vary: *"], "*"),
+    ],
+)
+async def test_an_asset_is_reused_only_with_its_cookie_and_never_as_a_worker_script(upstream, sent):
+    handler = await asset_reply(200, True, upstream)
+    assert handler.headers["Vary"] == sent
+
+
+@pytest.mark.parametrize(
+    ("status", "cache"),
+    [(200, False), (206, True), (301, True), (304, True), (404, True), (500, True)],
+)
+async def test_nothing_but_a_whole_asset_is_kept(status, cache):
+    handler = await asset_reply(status, cache, ["Cache-Control: max-age=31536000"])
+    assert handler.headers["Cache-Control"] == "no-store"
 
 
 @pytest.mark.parametrize(("upstream", "sent"), [(301, 302), (308, 307), (302, 302), (200, 200)])
@@ -585,6 +632,7 @@ def test_upstream_cannot_set_a_cookie():
         handler=handler,
         status=200,
         reason="OK",
+        cache=False,
         headers=httputil.HTTPHeaders(
             {"Content-Type": "text/plain", "Set-Cookie": "__Host-assistant-signin=evil; Path=/"}
         ),
@@ -740,10 +788,10 @@ async def test_a_long_url_is_not_kept_for_a_signed_out_user():
     assert e.value.status_code == 414
 
 
-def ui_handler(cookie, model, signed_out=None, open_requests=None, headers=None):
+def ui_handler(cookie, model, signed_out=None, open_requests=None, headers=None, path="/"):
     handler = object.__new__(OpenCode)
     handler.request = SimpleNamespace(
-        protocol="https", method="GET", headers=httputil.HTTPHeaders(headers or {})
+        protocol="https", method="GET", headers=httputil.HTTPHeaders(headers or {}), path=path
     )
     handler.get_secure_cookie = lambda name, max_age_days=None: (
         cookie if name == "__Host-assistant-ui" else None
@@ -798,25 +846,61 @@ async def test_only_a_get_counts_as_a_websocket():
     assert handler.is_websocket is False
 
 
-@pytest.mark.parametrize("websocket", [False, True])
-async def test_one_user_can_hold_only_so_many_connections(websocket):
-    from n2snassistant.router.handlers import REQUESTS_PER_USER, WEBSOCKETS_PER_USER
+KINDS = {
+    "request": ("/api/session", {}),
+    "asset": ("/_assets/app-DjxFocsj.js", {}),
+    "websocket": ("/pty/connect", {"Upgrade": "websocket"}),
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_one_user_can_hold_only_so_many_connections(kind):
+    from n2snassistant.router.handlers import (
+        ASSETS_PER_USER,
+        REQUESTS_PER_USER,
+        WEBSOCKETS_PER_USER,
+    )
 
     cookie = b'{"user": "jdoe", "token": "t", "at": 100}'
-    headers = {"Upgrade": "websocket"} if websocket else {}
-    limit = WEBSOCKETS_PER_USER if websocket else REQUESTS_PER_USER
+    path, headers = KINDS[kind]
+    limit = {
+        "request": REQUESTS_PER_USER,
+        "asset": ASSETS_PER_USER,
+        "websocket": WEBSOCKETS_PER_USER,
+    }[kind]
 
     class Open:  # an open request; hashable, as the handlers are
-        def __init__(self, ws):
-            self.is_websocket = ws
+        def __init__(self, kind):
+            self.kind = kind
 
-    others = {Open(not websocket) for _ in range(100)}
-    held = {Open(websocket) for _ in range(limit - 1)}
-    open_requests = {"jdoe": others | held, "jroe": {Open(websocket)}}
-    await OpenCode.prepare(ui_handler(cookie, ALLOWED, None, open_requests, headers))
+    # Open ones of the other kinds do not count against this one.
+    others = {Open(k) for k in KINDS if k != kind for _ in range(limit + 1)}
+    held = {Open(kind) for _ in range(limit - 1)}
+    open_requests = {"jdoe": others | held, "jroe": {Open(kind)}}
+    await OpenCode.prepare(ui_handler(cookie, ALLOWED, None, open_requests, headers, path))
     with pytest.raises(web.HTTPError) as e:
-        await OpenCode.prepare(ui_handler(cookie, ALLOWED, None, open_requests, headers))
+        await OpenCode.prepare(ui_handler(cookie, ALLOWED, None, open_requests, headers, path))
     assert e.value.status_code == 429
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "kind"),
+    [
+        ("GET", "/_assets/a.css", {}, "asset"),
+        ("GET", "/_assetsx/a.css", {}, "request"),
+        ("GET", "/api/_assets/a.css", {}, "request"),
+        ("POST", "/_assets/a.css", {}, "request"),
+        ("GET", "/_assets/a.css", {"Upgrade": "websocket"}, "websocket"),
+    ],
+)
+async def test_only_a_get_of_an_asset_counts_as_one(method, path, headers, kind):
+    cookie = b'{"user": "jdoe", "token": "t", "at": 100}'
+    handler = ui_handler(
+        cookie, ALLOWED, None, {}, {"Sec-Fetch-Site": "same-origin", **headers}, path
+    )
+    handler.request.method = method
+    await OpenCode.prepare(handler)
+    assert handler.kind == kind
 
 
 def enter_handler(ticket, nonce, tickets):
@@ -1065,3 +1149,58 @@ def test_the_router_remembers_a_sign_out_for_every_browser(signed_out, again, co
     )
     handler.get_secure_cookie = lambda name, max_age_days=None: cookie
     assert handler.signed_out_here() is asks
+
+
+async def serve_raw(reply: bytes):
+    """A backend that sends `reply` as it is and closes the connection."""
+
+    async def handle(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(reply)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    return server, f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
+
+
+async def test_an_asset_cut_short_is_not_finished_as_if_whole():
+    server, url = await serve_raw(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 100\r\n\r\nabcdefghij"
+    )
+    handler = FakeHandler()
+    try:
+        await proxy.proxy_http(handler, url, "t", cache=True)
+    finally:
+        server.close()
+    # The browser already has the 200 and the caching header; it must see the
+    # connection break, or the partial file would be kept for a year.
+    assert handler.headers["Cache-Control"] == proxy.ASSET_CACHE
+    assert handler.out == b"abcdefghij"
+    assert handler.closed and not handler.finished
+
+
+async def test_a_backend_that_is_not_there_is_answered_502():
+    sock, port = bind_unused_port()
+    sock.close()
+    handler = FakeHandler()
+    with pytest.raises(web.HTTPError) as e:
+        await proxy.proxy_http(handler, f"http://127.0.0.1:{port}/", "t")
+    assert e.value.status_code == 502
+    assert not handler.closed
+
+
+async def test_a_page_still_held_when_the_backend_fails_is_answered_502():
+    server, url = await serve_raw(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 100\r\n\r\n<body>"
+    )
+    handler = FakeHandler()
+    try:
+        with pytest.raises(web.HTTPError) as e:
+            await proxy.proxy_http(handler, url, "t", add_html=b"<a>home</a>")
+    finally:
+        server.close()
+    # Nothing went to the browser yet, so Tornado can still send its own error.
+    assert e.value.status_code == 502
+    assert handler.out == b"" and not handler.closed
+    assert proxy.totals["held"] == 0
