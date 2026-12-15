@@ -14,7 +14,7 @@ this package).
 | `fake_github.py` | The GitHub App user-token endpoints the router uses: `authorize` (redirects straight back with a code), `access_token` (code with the PKCE check and the client secret, or a refresh token with rotation; a refusal is a 200 with an `error`, as on GitHub), `/api/user`, token revocation, and `/_test/state` for the tests (it lists the access tokens issued, in order). Its first access token lives 1200 s, so the holder refreshes it at once |
 | `fake_entra.py` | The two Entra v2.0 endpoints the holder uses: `authorize` (redirects straight back with a code; honours `prompt=none` when `FAKE_ENTRA_NO_SESSION=1`) and `token` (authorization code with the PKCE check, refresh token with rotation). Signed-in user: `FAKE_ENTRA_USER`, default `jdoe@example.org` |
 | `smoke_server.sh` | The server extension alone: a bare `jupyter server` + the two fakes, driven with curl. About 20 checks |
-| `jupyterhub_config.py`, `e2e_server_config/` | A local JupyterHub (dummy password sign-in, single-user servers as local processes, the router as a Hub-managed service on port 8700) and the extension settings its single-user servers read |
+| `jupyterhub_config.py`, `e2e_server_config/` | A local JupyterHub (dummy sign-in with a password new for every run, single-user servers as local processes, the router as a Hub-managed service on port 8700) and the extension settings its single-user servers read |
 | `run_e2e.sh`, `e2e_test.py` | Start the Hub and the fakes, then drive the whole chain like a browser: Hub OAuth, the starting page, the silent Entra sign-in, page, asset, API, SSE, WebSocket, CSRF refusals, logout, a server restart needing a new sign-in. About 35 checks |
 
 ## Running
@@ -22,12 +22,16 @@ this package).
 ```bash
 pixi run bash dev/smoke_server.sh
 pixi run e2e               # all checks, then everything is stopped
-KEEP=1 pixi run e2e        # leave it up: http://127.0.0.1:8700, user jdoe, any password
+KEEP=1 pixi run e2e        # leave it up: http://127.0.0.1:8700, user jdoe, password in dev/.run/e2e/hub-password
 ```
 
 Ports used: 18000 (Hub proxy), 18001 (proxy API), 18081 (Hub), 8700 (router),
 8600 (fake Entra), 8899 (smoke test server). State and logs go to `dev/.run/`
 (ignored by git). A run stops leftovers of an earlier one first.
+
+Another account on the same machine can reach these loopback ports. The test
+Hub therefore takes only a password made for that run, and the smoke test
+sends its token only to a port this user holds, never on a command line.
 
 ## The publish address on macOS
 

@@ -8,6 +8,7 @@ import asyncio
 import base64
 import concurrent.futures
 import json
+import os
 import pathlib
 import sys
 import time
@@ -28,6 +29,7 @@ ENTRA = "http://127.0.0.1:8600"
 PAGE = "/_assistant/connections"
 RUN = pathlib.Path("dev/.run/e2e")
 USER = "jdoe"
+HUB_PASSWORD = os.environ["E2E_HUB_PASSWORD"]
 failures = []
 
 
@@ -82,7 +84,7 @@ def claims_of(token: str) -> dict:
     return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
 
 
-def hub_login(session, url, user):
+def hub_login(session, url, user, password=None):
     """Visit a router URL and sign in at the Hub as `user` (dummy authenticator)."""
     r = session.get(url, allow_redirects=True)
     xsrf = [c.value for c in session.cookies if c.name == "_xsrf" and c.path == "/hub/"][-1]
@@ -90,7 +92,7 @@ def hub_login(session, url, user):
     return session.post(
         HUB + "/hub/login",
         params={"next": next_url},
-        data={"username": user, "password": "x", "_xsrf": xsrf},
+        data={"username": user, "password": password or HUB_PASSWORD, "_xsrf": xsrf},
         allow_redirects=True,
     )
 
@@ -102,6 +104,15 @@ def main() -> int:
         "health on the web UI's host name too",
         requests.get(UI + "/_assistant/health", timeout=10).status_code == 200,
     )
+
+    for name in (USER, "e2eadmin"):
+        other = requests.Session()
+        r = hub_login(other, ROUTER + "/_assistant/signin", name, password="any-password")
+        check(
+            f"the test Hub refuses {name} without this run's password",
+            "/hub/login" in r.url and r.status_code == 403,
+            f"{r.status_code} {r.url}",
+        )
 
     s = requests.Session()
     s.headers["Sec-Fetch-Mode"] = "navigate"
@@ -140,7 +151,7 @@ def main() -> int:
     r = s.post(
         HUB + "/hub/login",
         params={"next": next_url},
-        data={"username": USER, "password": "x", "_xsrf": xsrf},
+        data={"username": USER, "password": HUB_PASSWORD, "_xsrf": xsrf},
         allow_redirects=True,
     )
     # 2. Hub OAuth completes (no confirm page), server is stopped: a page load
