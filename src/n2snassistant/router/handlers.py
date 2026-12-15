@@ -527,26 +527,25 @@ class Logout(Base):
         # UI host holds or mints is refused.
         self.settings["signed_out"][self.user_name] = time.time()
         self.end_open_requests()
-        if self.conf.signin or self.settings["connections"]:
-            try:
-                await self.hub.server_api(
-                    self.user_name,
-                    self.user_token,
-                    "/assistant/auth/logout",
-                    method="POST",
-                    limited=False,
-                    # It revokes every connection in turn.
-                    timeout=HOLDER_TIMEOUT
-                    + BROKER_CALL_TIMEOUT * len(self.settings["connections"]),
-                )
-            except HubError as e:
-                app_log.warning("assistant logout on the server failed: %r", e.message)
-                failed = (
-                    "<p>Your server could not be signed out "
-                    f"(<code>{xhtml_escape(e.message)}</code>), so its tokens and "
-                    "connections stay until it stops. Stop it on the "
-                    "<a href='/_assistant/server'>Server page</a>.</p>"
-                )
+        # Always: the server also stops OpenCode, with or without a sign-in.
+        try:
+            await self.hub.server_api(
+                self.user_name,
+                self.user_token,
+                "/assistant/auth/logout",
+                method="POST",
+                limited=False,
+                # It revokes every connection in turn.
+                timeout=HOLDER_TIMEOUT + BROKER_CALL_TIMEOUT * len(self.settings["connections"]),
+            )
+        except HubError as e:
+            app_log.warning("assistant logout on the server failed: %r", e.message)
+            failed = (
+                "<p>Your server could not be signed out "
+                f"(<code>{xhtml_escape(e.message)}</code>), so its tokens and "
+                "connections stay until it stops. Stop it on the "
+                "<a href='/_assistant/server'>Server page</a>.</p>"
+            )
         cache = self.settings["signin_cache"]
         for key in [k for k in cache if k[0] == self.user_name]:
             cache.pop(key, None)

@@ -97,6 +97,9 @@ def _check_dir(wanted: object) -> tuple[str, str]:
     """(resolved directory, why it is refused)."""
     if not isinstance(wanted, str) or not wanted:
         return "", "dir is not a path"
+    # A ".." would hide a symlink before it from the check below.
+    if ".." in Path(wanted).parts:
+        return "", f"{wanted} has a .. in it; give the directory's real path"
     expanded = Path(os.path.expanduser(wanted))
     home = Path(os.path.expanduser("~")).resolve()
     resolved = expanded.resolve()

@@ -444,8 +444,9 @@ extension only checks that each is a list of strings or numbers and shows them;
 a port the launcher refuses stops the sandbox from starting.
 
 Here, `dir` must be an existing directory inside the user's home, given by
-its real path (one reached through a symlink is refused: the launcher reads
-`dir` again itself, and the link could point elsewhere by then), not the home
+its real path (one reached through a symlink, or with a `..` in it, is
+refused: the launcher reads `dir` again itself, and a link could point
+elsewhere by then), not the home
 itself and not inside a dot-directory (`~/.ssh`, `~/.config`, ...), and every
 `ro` and `rw` path must exist. A profile without `dir` starts in the site's
 `opencode_cwd` (`~/assistant`). A

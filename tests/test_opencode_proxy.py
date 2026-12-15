@@ -347,3 +347,12 @@ async def test_stop_in_ends_the_sandbox():
     state = {"proc": SimpleNamespace(kill=kill)}
     await opencode.stop_in(state)
     assert killed == [True] and "proc" not in state
+
+
+async def test_no_start_without_the_check_since_the_last_stop():
+    handler = object.__new__(OpenCodeProxyHandler)
+    handler.state = {"may_start": True}
+    await opencode.stop_in(handler.state)
+    with pytest.raises(HTTPError) as e:
+        OpenCodeProxyHandler.get_cmd(handler)
+    assert e.value.status_code == 403

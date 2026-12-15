@@ -48,6 +48,7 @@ AUTH_TEST_TIMEOUT = 8
 TRANSIENT = {
     "unreachable",
     "ratelimited",
+    "bad_answer",
     "service_unavailable",
     "internal_error",
     "fatal_error",

@@ -188,15 +188,13 @@ def logout_handler(signin, connections):
 
 
 @pytest.mark.parametrize(
-    ("signin", "connections", "signed_out"),
-    [(True, {}, True), (False, {"github": object()}, True), (False, {}, False)],
+    ("signin", "connections"),
+    [(True, {}), (False, {"github": object()}), (False, {})],
 )
-async def test_logout_reaches_the_server_when_there_is_a_sign_in_or_a_connection(
-    signin, connections, signed_out
-):
+async def test_logout_always_reaches_the_server_which_stops_opencode(signin, connections):
     handler, calls, shown = logout_handler(signin, connections)
     await Logout.post(handler)
-    assert calls == ([("jdoe", "/assistant/auth/logout", "POST")] if signed_out else [])
+    assert calls == [("jdoe", "/assistant/auth/logout", "POST")]
     assert shown["title"] == "Signed out" and handler.settings["signin_cache"] == {}
     # The web UI's session on its own host name ends too.
     assert "jdoe" in handler.settings["signed_out"]

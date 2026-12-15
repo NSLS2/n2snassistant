@@ -111,6 +111,7 @@ async def stop_in(state: dict) -> None:
     """Stop the sandbox (if there is one): the next request starts a new one,
     after the checks of ensure_process."""
     async with state.setdefault("proc_lock", asyncio.Lock()):
+        state.pop("may_start", None)
         proc = state.pop("proc", None)
         if proc is not None and hasattr(proc, "kill"):
             await proc.kill()
@@ -121,6 +122,7 @@ async def restart_in(state: dict, config, profile) -> None:
     one, with a new password and port, with `profile`."""
     async with state.setdefault("proc_lock", asyncio.Lock()):
         config.opencode_cwd, config.opencode_profile = profile.path, profile.name
+        state.pop("may_start", None)
         proc = state.pop("proc", None)
         if proc is not None and hasattr(proc, "kill"):
             await proc.kill()
@@ -163,6 +165,10 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
         return self.state["port"]
 
     def get_cmd(self):
+        # jupyter-server-proxy calls this under the lock, just before it starts
+        # the launcher: only after may_start since the last stop.
+        if not self.state.get("may_start"):
+            raise web.HTTPError(403, "sign in to the assistant first, from its start page")
         # jupyter-server-proxy starts the process in the Jupyter server's own
         # working directory; the launch module changes to the project directory
         # first (bwopencode2 binds it read-write and refuses / and $HOME). The
@@ -339,14 +345,17 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
         page load (an API call, a WebSocket) must not reach a sandbox the
         router has not let the user into yet."""
         holder = self.assistant.holder
-        if holder is None:
-            return
-        try:
-            status = await holder.call("status")
-        except HolderError as e:
-            raise web.HTTPError(503, f"token holder unavailable: {e}") from None
-        if self.assistant.require_signin and not status.get("signed_in"):
-            raise web.HTTPError(403, "sign in to the assistant first, from its start page")
+        if holder is not None:
+            try:
+                status = await holder.call("status")
+            except HolderError as e:
+                raise web.HTTPError(503, f"token holder unavailable: {e}") from None
+            if self.assistant.require_signin and not status.get("signed_in"):
+                raise web.HTTPError(403, "sign in to the assistant first, from its start page")
+        # Read by get_cmd, at the start itself; stop_in and restart_in clear it,
+        # so a request that saw a running sandbox before a sign-out cannot start
+        # the next one without this check.
+        self.state["may_start"] = True
 
     def get_client_uri(self, protocol, host, port, proxied_path):
         # A Hub or Jupyter token in the URL has done its job here (the request

@@ -217,3 +217,11 @@ def test_only_the_home_itself_is_resolved(home, tmp_path_factory, monkeypatch):
     os.symlink(home, linked)
     monkeypatch.setenv("HOME", str(linked) + "/")
     assert real_home_path("~/real") == home.resolve() / "real"
+
+
+def test_a_dir_with_dot_dot_is_refused(home):
+    (home / "Projects" / "real").mkdir(parents=True)
+    write(home, {"dirs": ["~/Projects/real/../real"]})
+    assert read_profiles(SITE)[0][0].refused == (
+        "~/Projects/real/../real has a .. in it; give the directory's real path"
+    )
