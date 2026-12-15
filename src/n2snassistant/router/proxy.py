@@ -39,6 +39,10 @@ CACHE_HEADERS = {"cache-control", "expires", "age", "etag", "last-modified", "pr
 # Conditional requests are not passed on: a 304 would let the browser reuse a
 # copy stored before.
 CONDITIONAL_HEADERS = {"if-none-match", "if-modified-since", "if-range"}
+# What the router itself sends for a page asset (`cache`): the file names carry a
+# hash of the content, so the browser may keep one until the next session starts
+# (Enter clears the browser's cache). Never for another path or status.
+ASSET_CACHE = "private, max-age=31536000, immutable"
 # Permanent redirects are remembered by the browser; temporary ones are not.
 TEMPORARY = {301: 302, 308: 307}
 # Unsent WebSocket bytes allowed per direction (one larger message still passes),
@@ -89,9 +93,10 @@ class _Stream:
     `add_html`, an uncompressed HTML reply is held back (up to HOLD_MAX) and sent
     whole with `add_html` added before </body>; anything else streams as usual."""
 
-    def __init__(self, handler: web.RequestHandler, add_html: bytes = b""):
+    def __init__(self, handler: web.RequestHandler, add_html: bytes = b"", cache: bool = False):
         self.handler = handler
         self.add_html = add_html
+        self.cache = cache
         self.held: list[bytes] | None = None
         self.held_size = 0
         self.gone = False
@@ -128,7 +133,9 @@ class _Stream:
             value = response_header(name, value)
             if value is not None:
                 h.set_header(name, value)
-        h.set_header("Cache-Control", "no-store")
+        h.set_header(
+            "Cache-Control", ASSET_CACHE if self.cache and self.status == 200 else "no-store"
+        )
 
     def body_cb(self, chunk: bytes):
         if not getattr(self, "_headers_sent", False):
@@ -209,12 +216,13 @@ async def proxy_http(
     validate_cert: bool = True,
     timeout: float = 24 * 3600,
     add_html: bytes = b"",
+    cache: bool = False,
 ):
     request = handler.request
     body = request.body
     if not body:
         body = b"" if request.method in ("POST", "PUT", "PATCH") else None
-    stream = _Stream(handler, add_html)
+    stream = _Stream(handler, add_html, cache)
     client = SimpleAsyncHTTPClient(force_instance=True, max_body_size=MAX_BODY)
     headers = _forward_headers(request, token)
     if add_html:

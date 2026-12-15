@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import json
 import pathlib
 import sys
@@ -293,6 +294,25 @@ def main() -> int:
     api = {"Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin", "Accept": "*/*"}
     r = s.get(UI + "/_assets/app.js", headers=api)
     check("asset at absolute path", r.ok and "fakeOpencode" in r.text, r.status_code)
+    check(
+        "an asset may be kept by the browser, with the router's own header",
+        r.headers.get("Cache-Control") == "private, max-age=31536000, immutable",
+        r.headers.get("Cache-Control"),
+    )
+    r = s.get(UI + "/api/info", headers=api)
+    check("an API reply is not kept", r.headers.get("Cache-Control") == "no-store")
+    # A page load asks for about a hundred files at once.
+    many = requests.Session()
+    many.cookies.update(s.cookies)
+    many.mount("http://", requests.adapters.HTTPAdapter(pool_maxsize=150))
+    with concurrent.futures.ThreadPoolExecutor(150) as pool:
+        codes = [
+            c.status_code
+            for c in pool.map(
+                lambda n: many.get(f"{UI}/_assets/slow-{n}.js", headers=api), range(150)
+            )
+        ]
+    check("150 assets at once are all served", codes == [200] * 150, str(sorted(set(codes))))
     r = s.get(UI + "/api/info", headers=api)
     check(
         "api with basic auth added upstream",

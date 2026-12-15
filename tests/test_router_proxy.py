@@ -155,6 +155,33 @@ async def test_no_reply_can_be_kept_by_the_browser(headers):
         assert name not in handler.headers
 
 
+async def asset_reply(status, cache, headers=()):
+    handler = FakeHandler()
+    stream = _Stream(handler, cache=cache)
+    stream.header_cb(f"HTTP/1.1 {status} X\r\n")
+    for line in ("Content-Type: text/css", "Expires: Thu, 01 Jan 2099 00:00:00 GMT", *headers):
+        stream.header_cb(line + "\r\n")
+    stream.flush_headers()
+    return handler
+
+
+async def test_an_asset_is_kept_by_the_browser_with_the_routers_own_header():
+    handler = await asset_reply(200, True, ["Cache-Control: no-store", 'ETag: "abc"'])
+    assert handler.headers["Cache-Control"] == proxy.ASSET_CACHE
+    assert "private" in proxy.ASSET_CACHE and "immutable" in proxy.ASSET_CACHE
+    for name in ("Expires", "ETag"):
+        assert name not in handler.headers
+
+
+@pytest.mark.parametrize(
+    ("status", "cache"),
+    [(200, False), (206, True), (301, True), (304, True), (404, True), (500, True)],
+)
+async def test_nothing_but_a_whole_asset_is_kept(status, cache):
+    handler = await asset_reply(status, cache, ["Cache-Control: max-age=31536000"])
+    assert handler.headers["Cache-Control"] == "no-store"
+
+
 @pytest.mark.parametrize(("upstream", "sent"), [(301, 302), (308, 307), (302, 302), (200, 200)])
 def test_a_redirect_without_a_body_is_not_kept_either(upstream, sent):
     handler = FakeHandler()
@@ -585,6 +612,7 @@ def test_upstream_cannot_set_a_cookie():
         handler=handler,
         status=200,
         reason="OK",
+        cache=False,
         headers=httputil.HTTPHeaders(
             {"Content-Type": "text/plain", "Set-Cookie": "__Host-assistant-signin=evil; Path=/"}
         ),
@@ -740,10 +768,10 @@ async def test_a_long_url_is_not_kept_for_a_signed_out_user():
     assert e.value.status_code == 414
 
 
-def ui_handler(cookie, model, signed_out=None, open_requests=None, headers=None):
+def ui_handler(cookie, model, signed_out=None, open_requests=None, headers=None, path="/"):
     handler = object.__new__(OpenCode)
     handler.request = SimpleNamespace(
-        protocol="https", method="GET", headers=httputil.HTTPHeaders(headers or {})
+        protocol="https", method="GET", headers=httputil.HTTPHeaders(headers or {}), path=path
     )
     handler.get_secure_cookie = lambda name, max_age_days=None: (
         cookie if name == "__Host-assistant-ui" else None
@@ -798,25 +826,61 @@ async def test_only_a_get_counts_as_a_websocket():
     assert handler.is_websocket is False
 
 
-@pytest.mark.parametrize("websocket", [False, True])
-async def test_one_user_can_hold_only_so_many_connections(websocket):
-    from n2snassistant.router.handlers import REQUESTS_PER_USER, WEBSOCKETS_PER_USER
+KINDS = {
+    "request": ("/api/session", {}),
+    "asset": ("/_assets/app-DjxFocsj.js", {}),
+    "websocket": ("/pty/connect", {"Upgrade": "websocket"}),
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_one_user_can_hold_only_so_many_connections(kind):
+    from n2snassistant.router.handlers import (
+        ASSETS_PER_USER,
+        REQUESTS_PER_USER,
+        WEBSOCKETS_PER_USER,
+    )
 
     cookie = b'{"user": "jdoe", "token": "t", "at": 100}'
-    headers = {"Upgrade": "websocket"} if websocket else {}
-    limit = WEBSOCKETS_PER_USER if websocket else REQUESTS_PER_USER
+    path, headers = KINDS[kind]
+    limit = {
+        "request": REQUESTS_PER_USER,
+        "asset": ASSETS_PER_USER,
+        "websocket": WEBSOCKETS_PER_USER,
+    }[kind]
 
     class Open:  # an open request; hashable, as the handlers are
-        def __init__(self, ws):
-            self.is_websocket = ws
+        def __init__(self, kind):
+            self.kind = kind
 
-    others = {Open(not websocket) for _ in range(100)}
-    held = {Open(websocket) for _ in range(limit - 1)}
-    open_requests = {"jdoe": others | held, "jroe": {Open(websocket)}}
-    await OpenCode.prepare(ui_handler(cookie, ALLOWED, None, open_requests, headers))
+    # Open ones of the other kinds do not count against this one.
+    others = {Open(k) for k in KINDS if k != kind for _ in range(limit + 1)}
+    held = {Open(kind) for _ in range(limit - 1)}
+    open_requests = {"jdoe": others | held, "jroe": {Open(kind)}}
+    await OpenCode.prepare(ui_handler(cookie, ALLOWED, None, open_requests, headers, path))
     with pytest.raises(web.HTTPError) as e:
-        await OpenCode.prepare(ui_handler(cookie, ALLOWED, None, open_requests, headers))
+        await OpenCode.prepare(ui_handler(cookie, ALLOWED, None, open_requests, headers, path))
     assert e.value.status_code == 429
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "kind"),
+    [
+        ("GET", "/_assets/a.css", {}, "asset"),
+        ("GET", "/_assetsx/a.css", {}, "request"),
+        ("GET", "/api/_assets/a.css", {}, "request"),
+        ("POST", "/_assets/a.css", {}, "request"),
+        ("GET", "/_assets/a.css", {"Upgrade": "websocket"}, "websocket"),
+    ],
+)
+async def test_only_a_get_of_an_asset_counts_as_one(method, path, headers, kind):
+    cookie = b'{"user": "jdoe", "token": "t", "at": 100}'
+    handler = ui_handler(
+        cookie, ALLOWED, None, {}, {"Sec-Fetch-Site": "same-origin", **headers}, path
+    )
+    handler.request.method = method
+    await OpenCode.prepare(handler)
+    assert handler.kind == kind
 
 
 def enter_handler(ticket, nonce, tickets):

@@ -70,9 +70,15 @@ TICKET_SECONDS = 60
 TICKETS_PER_USER = 8
 NEXT_MAX = 2048
 # Open at once, per user, on the web UI's host name (OpenCode keeps one or two
-# event streams and a WebSocket per terminal open in each tab).
-REQUESTS_PER_USER = 64
-WEBSOCKETS_PER_USER = 16
+# event streams and a WebSocket per terminal open in each tab). The page's
+# scripts and styles (ASSET_PREFIX) are counted apart: a page load asks for
+# about a hundred at once, and they are short (ASSET_TIMEOUT), so they can
+# neither be refused for other requests nor hold a connection open.
+REQUESTS_PER_USER = 256
+ASSETS_PER_USER = 512
+WEBSOCKETS_PER_USER = 64
+ASSET_PREFIX = "/_assets/"
+ASSET_TIMEOUT = 60
 # "Open the assistant": the server running and signed in, then the web UI.
 OPEN_URL = "/_assistant/open"
 
@@ -950,7 +956,8 @@ class Enter(PathOnlyLogs, web.RequestHandler):
         )
         self.set_header("Referrer-Policy", "no-referrer")
         # Each session starts with nothing the browser kept for this host name
-        # (web UI replies are no-store; this also drops older copies).
+        # (web UI replies are no-store but for the assets, which the router
+        # marks itself; this also drops a copy kept for an earlier session).
         self.set_header("Clear-Site-Data", '"cache"')
         self.redirect(next_url)
 
@@ -1008,12 +1015,16 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
         # Kept until it ends, so Sign out can close it (end()), and counted:
         # one user's open requests and WebSockets are limited.
         mine = self.settings["open_requests"].setdefault(self.user_name, set())
-        self.is_websocket = (
-            self.request.method == "GET"
-            and self.request.headers.get("Upgrade", "").lower() == "websocket"
-        )
-        limit = WEBSOCKETS_PER_USER if self.is_websocket else REQUESTS_PER_USER
-        if sum(1 for h in mine if h.is_websocket == self.is_websocket) >= limit:
+        get = self.request.method == "GET"
+        self.is_websocket = get and self.request.headers.get("Upgrade", "").lower() == "websocket"
+        self.is_asset = get and not self.is_websocket and self.request.path.startswith(ASSET_PREFIX)
+        self.kind = "websocket" if self.is_websocket else "asset" if self.is_asset else "request"
+        limit = {
+            "websocket": WEBSOCKETS_PER_USER,
+            "asset": ASSETS_PER_USER,
+            "request": REQUESTS_PER_USER,
+        }[self.kind]
+        if sum(1 for h in mine if h.kind == self.kind) >= limit:
             raise web.HTTPError(429, "too many open connections")
         mine.add(self)
         if self.request.method not in ("GET", "HEAD", "OPTIONS") and not same_origin(self.request):
@@ -1099,6 +1110,8 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
             self.target(path),
             self.user_token,
             validate_cert=self.conf.validate_cert,
+            timeout=ASSET_TIMEOUT if self.is_asset else 24 * 3600,
+            cache=self.is_asset,
             # A page load of the web UI gets the way back to the router's pages.
             add_html=home_link(self.conf.public_url, self.user_name) if page_load else b"",
         )
