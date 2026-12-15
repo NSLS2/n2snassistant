@@ -1184,3 +1184,19 @@ async def test_a_backend_that_is_not_there_is_answered_502():
         await proxy.proxy_http(handler, f"http://127.0.0.1:{port}/", "t")
     assert e.value.status_code == 502
     assert not handler.closed
+
+
+async def test_a_page_still_held_when_the_backend_fails_is_answered_502():
+    server, url = await serve_raw(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 100\r\n\r\n<body>"
+    )
+    handler = FakeHandler()
+    try:
+        with pytest.raises(web.HTTPError) as e:
+            await proxy.proxy_http(handler, url, "t", add_html=b"<a>home</a>")
+    finally:
+        server.close()
+    # Nothing went to the browser yet, so Tornado can still send its own error.
+    assert e.value.status_code == 502
+    assert handler.out == b"" and not handler.closed
+    assert proxy.totals["held"] == 0

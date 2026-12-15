@@ -180,8 +180,9 @@ class _Stream:
             raise httputil.HTTPInputError("the browser closed the connection") from None
 
     @property
-    def sent(self) -> bool:
-        return getattr(self, "_headers_sent", False)
+    def streaming(self) -> bool:
+        """Data has gone to the browser: a page still held has not."""
+        return getattr(self, "_headers_sent", False) and self.held is None
 
     @property
     def user(self) -> str:
@@ -272,7 +273,7 @@ async def proxy_http(
         if stream.gone:
             # The browser left and the request to the backend was ended on purpose.
             return
-        if stream.sent:
+        if stream.streaming:
             return abort(handler)
         # 599: connection problems; a backend error status is not raised
         # (raise_error=False) and has already been relayed.
@@ -280,14 +281,14 @@ async def proxy_http(
             raise web.HTTPError(502, f"upstream unreachable: {e}") from None
         raise
     except (OSError, httpclient.HTTPError) as e:
-        if stream.sent:
+        if stream.streaming:
             return abort(handler)
         raise web.HTTPError(502, f"upstream unreachable: {e}") from None
     finally:
         client.close()
         if not fetched and stream.held is not None:
             stream.release_held()
-    if not stream.sent:
+    if not getattr(stream, "_headers_sent", False):
         # Empty body: headers were never flushed by body_cb.
         stream.flush_headers()
     stream.finish_held()
