@@ -164,10 +164,31 @@ class SlackApp(Provider):
         return out
 
     async def refresh(self, refresh_token: str) -> dict:
+        """A new token set, only for an organization-wide install in the
+        configured organization, as for the exchange: the refresh token comes
+        from the caller, and its answer need not name the install, so
+        auth.test is asked with the new token. A token that fails is revoked."""
         if not REFRESH_RE.match(refresh_token):
             raise ProviderError("invalid_refresh_token", "not a Slack refresh token")
         data = await self._access({"grant_type": "refresh_token", "refresh_token": refresh_token})
-        return self._tokens(data)
+        access = str(token_source(data).get("access_token", ""))
+        try:
+            out = self._tokens(data)
+            who = await self._call("auth.test", bearer=access)
+            if not who.get("ok"):
+                raise ProviderError(str(who.get("error", "auth_test_failed")), "auth.test failed")
+            if (
+                not who.get("is_enterprise_install")
+                or who.get("enterprise_id") != self.enterprise_id
+            ):
+                raise ProviderError(
+                    "wrong_organization",
+                    f"the token is not for the whole organization {self.enterprise_id}",
+                )
+        except ProviderError:
+            await self._revoke_quietly(access)
+            raise
+        return out
 
     async def revoke(self, access_token: str) -> None:
         data = await self._call("auth.revoke", bearer=access_token)

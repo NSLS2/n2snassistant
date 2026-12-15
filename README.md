@@ -577,11 +577,13 @@ organization whose tokens are accepted) on the router and
 `AssistantServerExtension.slack_client_id` and `slack_org_id` on the server. The
 router refuses, and revokes, a token for a single workspace or for another
 organization (`wrong_organization`: the page says to choose "An organization"),
-and one that does not expire. Slack takes the code exchange without the app's client
-secret (PKCE), but refuses a refresh without it for this web redirect (checked on
-2026-12-05: `client_secret_needed`), so the router needs
-`N2SNASSISTANT_SLACK_CLIENT_SECRET`. Without it connecting works, and Renew now
-and every later refresh fail with `client_secret_needed`, which the page names.
+and one that does not expire; it checks the same on every refresh (`auth.test`
+with the new token) and revokes a new token that fails. Slack takes the code
+exchange without the app's client secret (PKCE), but refuses a refresh without
+it for this web redirect (checked on 2026-12-05: `client_secret_needed`), so
+the router needs `N2SNASSISTANT_SLACK_CLIENT_SECRET`. Without it connecting
+works, and Renew now and every later refresh fail with `client_secret_needed`,
+which the page names.
 The secret stays on the router, as GitHub's does.
 
 **Microsoft 365.** Mail and calendar, read only. It needs no secret, so the

@@ -131,6 +131,20 @@ async def test_a_refresh_token_works_once(fake):
     assert e.value.error == "invalid_refresh_token"
 
 
+@pytest.mark.parametrize(
+    "install", [{"org": False}, {"enterprise": "EOTHER"}], ids=["workspace", "other-org"]
+)
+async def test_a_refresh_for_another_install_is_refused_and_revoked(fake, install):
+    app = _app(fake)
+    code, verifier = _code(fake)
+    first = await app.exchange(code, verifier)
+    fake.CONFIG.update(install)
+    with pytest.raises(ProviderError) as e:
+        await app.refresh(first["refresh_token"])
+    assert e.value.error == "wrong_organization"
+    assert len(fake.STATE["revoked"]) == 1
+
+
 async def test_a_refresh_whose_answer_is_lost_is_not_repeated(fake):
     app = _app(fake)
     code, verifier = _code(fake)
