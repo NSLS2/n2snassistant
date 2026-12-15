@@ -301,6 +301,8 @@ router's own pages link the same icons. The page title is still OpenCode's.
 
 The icon is the NSLS-II turtle (from NSLS2/artwork) with a `>_` mark in its
 ring, in BNL teal (`#105C78`), drawn with the `nsls2-artwork` skill's helpers.
+The favicons and the web app icons put it on a white tile with rounded
+corners, so it stays visible on a dark tab, title bar or taskbar.
 The mark is not in that skill, so the files are the source of truth, and are
 kept as they are: `src/n2snassistant/router/static/` has the favicon set and
 the manifest, and `assets/` has the 1024 and 512 px icon for the Slack app and
