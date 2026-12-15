@@ -295,7 +295,7 @@ async def test_the_sandbox_starts_only_after_a_required_sign_in(
     handler = object.__new__(OpenCodeProxyHandler)
     handler.state = {"proc_lock": asyncio.Lock()}
     handler.assistant = SimpleNamespace(
-        holder=SimpleNamespace(call=status), require_signin=required
+        holder=SimpleNamespace(call=status), require_signin=required, opencode_port=24800
     )
     if starts:
         await OpenCodeProxyHandler.ensure_process(handler)
@@ -315,3 +315,35 @@ def test_a_range_taken_by_others_still_gives_a_port():
         assert port != held
         with socket.socket() as s:
             s.bind(("127.0.0.1", port))
+
+
+async def test_a_restart_after_a_clean_exit_is_checked_too(monkeypatch):
+    started = []
+
+    async def parent(self):
+        started.append(True)
+
+    async def status(op, **fields):
+        return {"signed_in": False}
+
+    monkeypatch.setattr(opencode.SuperviseAndProxyHandler, "ensure_process", parent)
+    handler = object.__new__(OpenCodeProxyHandler)
+    dead = SimpleNamespace(running=False, returncode=0)
+    handler.state = {"proc_lock": asyncio.Lock(), "proc": dead, "password": "p"}
+    handler.assistant = SimpleNamespace(
+        holder=SimpleNamespace(call=status), require_signin=True, opencode_port=24800
+    )
+    with pytest.raises(HTTPError) as e:
+        await OpenCodeProxyHandler.ensure_process(handler)
+    assert e.value.status_code == 403 and started == []
+
+
+async def test_stop_in_ends_the_sandbox():
+    killed = []
+
+    async def kill():
+        killed.append(True)
+
+    state = {"proc": SimpleNamespace(kill=kill)}
+    await opencode.stop_in(state)
+    assert killed == [True] and "proc" not in state

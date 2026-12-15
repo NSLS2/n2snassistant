@@ -107,6 +107,15 @@ def listener_uids(address: str, port: int) -> set[int] | None:
     return uids
 
 
+async def stop_in(state: dict) -> None:
+    """Stop the sandbox (if there is one): the next request starts a new one,
+    after the checks of ensure_process."""
+    async with state.setdefault("proc_lock", asyncio.Lock()):
+        proc = state.pop("proc", None)
+        if proc is not None and hasattr(proc, "kill"):
+            await proc.kill()
+
+
 async def restart_in(state: dict, config, profile) -> None:
     """Stop the sandbox (if there is one) and make the next request start a new
     one, with a new password and port, with `profile`."""
@@ -300,33 +309,44 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
                 return False
 
     async def ensure_process(self):
-        # The token holder creates the (empty) token files, and the launcher
-        # bind-mounts them when the sandbox starts: the holder must be up
-        # before the launcher. Where the sign-in is required, the sandbox
-        # starts only once it is done: a new job is signed out, and a request
-        # that is not a page load (an API call, a WebSocket) must not reach a
-        # sandbox the router has not let the user into yet.
-        if self.assistant.holder is not None and "proc" not in self.state:
-            try:
-                status = await self.assistant.holder.call("status")
-            except HolderError as e:
-                raise web.HTTPError(503, f"token holder unavailable: {e}") from None
-            if self.assistant.require_signin and not status.get("signed_in"):
-                raise web.HTTPError(403, "sign in to the assistant first, from its start page")
-        # simpervisor restarts the launcher itself when it exits with an error.
-        # After a clean exit (the sandbox stopped on its own) jupyter-server-proxy
-        # would keep the dead handle for the life of the server and every later
-        # request would fail with 500: drop it, so this request starts a fresh
-        # one with a new port and password.
+        # Every start of the launcher, under the lock: the sign-in first (see
+        # may_start), then a port that is free now (chosen at the first request,
+        # it may have been taken since). simpervisor restarts the launcher
+        # itself when it exits with an error. After a clean exit (the sandbox
+        # stopped on its own) jupyter-server-proxy would keep the dead handle
+        # for the life of the server and every later request would fail with
+        # 500: drop it, so this request starts a fresh one with a new password.
         async with self.state["proc_lock"]:
             proc = self.state.get("proc")
-            if proc is not None and not isinstance(proc, str) and not proc.running:
-                self.log.warning("opencode launcher exited (rc=%s); restarting", proc.returncode)
-                del self.state["proc"]
-                self.state["password"] = secrets.token_hex(24)
+            dead = proc is not None and not isinstance(proc, str) and not proc.running
+            if proc is None or dead:
+                await self.may_start()
+                if dead:
+                    self.log.warning(
+                        "opencode launcher exited (rc=%s); restarting", proc.returncode
+                    )
+                    del self.state["proc"]
+                    self.state["password"] = secrets.token_hex(24)
                 if not self.assistant.opencode_port:
                     self.state["port"] = free_port(self.address, self.assistant.opencode_port_range)
         await super().ensure_process()
+
+    async def may_start(self):
+        """The token holder creates the (empty) token files, and the launcher
+        bind-mounts them when the sandbox starts: the holder must be up before
+        the launcher. Where the sign-in is required, the sandbox starts only
+        once it is done: a new job is signed out, and a request that is not a
+        page load (an API call, a WebSocket) must not reach a sandbox the
+        router has not let the user into yet."""
+        holder = self.assistant.holder
+        if holder is None:
+            return
+        try:
+            status = await holder.call("status")
+        except HolderError as e:
+            raise web.HTTPError(503, f"token holder unavailable: {e}") from None
+        if self.assistant.require_signin and not status.get("signed_in"):
+            raise web.HTTPError(403, "sign in to the assistant first, from its start page")
 
     def get_client_uri(self, protocol, host, port, proxied_path):
         # A Hub or Jupyter token in the URL has done its job here (the request

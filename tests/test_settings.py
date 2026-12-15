@@ -204,3 +204,16 @@ def test_xdg_state_home_is_honoured_and_a_broken_state_file_is_ignored(home, mon
     (home / "st" / "n2snassistant.json").write_text("{not json")
     assert remembered() == ""
     assert settings.state_file() == home / "st" / "n2snassistant.json"
+
+
+def test_only_the_home_itself_is_resolved(home, tmp_path_factory, monkeypatch):
+    from n2snassistant.server.settings import real_home_path
+
+    (home / "real").mkdir()
+    os.symlink(home / "real", home / "alias")
+    assert real_home_path("~/alias") == home.resolve() / "alias"
+    assert real_home_path("~/real/../alias") == home.resolve() / "alias"
+    linked = tmp_path_factory.mktemp("links") / "home"
+    os.symlink(home, linked)
+    monkeypatch.setenv("HOME", str(linked) + "/")
+    assert real_home_path("~/real") == home.resolve() / "real"

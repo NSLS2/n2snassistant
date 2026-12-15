@@ -82,6 +82,17 @@ def shown(path: str) -> str:
     return "~" + path[len(home) :] if path.startswith(home + "/") else path
 
 
+def real_home_path(path: str) -> Path:
+    """`path` with `~` expanded and `.`/`..` folded, and the home as given
+    replaced by its real path; nothing below the home is resolved. A directory
+    whose real path differs from this is reached through a symlink."""
+    logical = Path(os.path.normpath(os.path.expanduser(path)))
+    home_as_given = Path(os.path.normpath(os.path.expanduser("~")))
+    if logical.is_relative_to(home_as_given):
+        return Path(os.path.expanduser("~")).resolve() / logical.relative_to(home_as_given)
+    return logical
+
+
 def _check_dir(wanted: object) -> tuple[str, str]:
     """(resolved directory, why it is refused)."""
     if not isinstance(wanted, str) or not wanted:
@@ -99,11 +110,7 @@ def _check_dir(wanted: object) -> tuple[str, str]:
         return "", f"{wanted} is inside a dot-directory"
     # The launcher reads the profile's dir again itself: a dir reached through
     # a symlink could point elsewhere by then (the sandbox may write its parent).
-    logical = Path(os.path.normpath(expanded))
-    home_as_given = Path(os.path.normpath(os.path.expanduser("~")))
-    if logical.is_relative_to(home_as_given):
-        logical = home / logical.relative_to(home_as_given)
-    if logical != resolved:
+    if real_home_path(wanted) != resolved:
         return "", f"{wanted} is reached through a symlink; give its real path"
     return str(resolved), ""
 

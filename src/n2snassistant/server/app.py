@@ -44,7 +44,7 @@ from .auth import (
 from .holder import proxy_shown
 from .holder_client import TokenHolderClient
 from .opencode import OpenCodeProxyHandler
-from .settings import start_profile
+from .settings import real_home_path, start_profile
 
 
 class AssistantServerExtension(ExtensionApp):
@@ -230,6 +230,10 @@ class AssistantServerExtension(ExtensionApp):
         )
 
     def initialize_settings(self):
+        if self.require_signin and not self.client_id:
+            raise ValueError(
+                "AssistantServerExtension: require_signin needs client_id (the sign-in)"
+            )
         if self.client_id and not (
             self.authority and self.creds_dir and self.redirect_uri and self.user_domains
         ):
@@ -238,9 +242,10 @@ class AssistantServerExtension(ExtensionApp):
                 "user_domains are required when client_id is set"
             )
         self.creds_dir = self._expand(self.creds_dir) if self.creds_dir else ""
-        # Resolved once, here (a symlink the site set up is followed now): the
-        # launch module refuses the directory if it is no longer this path.
-        self.site_cwd = os.path.realpath(self._expand(self.opencode_cwd))
+        # Not resolved below the home: the launch module refuses to start in
+        # it while it is reached through a symlink (one could have been put
+        # there by an earlier sandbox that can write its parent).
+        self.site_cwd = str(real_home_path(self._expand(self.opencode_cwd)))
         profile, self.cwd_note = start_profile(self.site_cwd)
         if profile:
             self.opencode_cwd, self.opencode_profile = profile.path, profile.name

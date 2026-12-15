@@ -24,7 +24,10 @@ def main(argv: list[str] | None = None) -> int:
     # was chosen; anything that can write its parent, the sandbox included,
     # could since have replaced it with a symlink.
     if os.getcwd() != directory:
-        sys.stderr.write(f"{directory} is now {os.getcwd()}; choose the profile again\n")
+        sys.stderr.write(
+            f"{directory} is reached through a symlink (it is {os.getcwd()}); remove the "
+            "link, or give the real path in the profile\n"
+        )
         return 1
     # The launcher needs none of the Jupyter server's own credentials
     # (JUPYTERHUB_API_TOKEN above all), whatever it passes into the sandbox.
