@@ -1,6 +1,6 @@
 """The router: a Tornado application started by JupyterHub as a managed
-service (`c.JupyterHub.services`), serving the OpenCode web UI on a host name
-of its own (--ui-url) and its own pages, OAuth callbacks and cookies on
+service (`c.JupyterHub.services`), serving the OpenCode web UI on host names
+of its own (one per user, below --ui-url) and its own pages, OAuth callbacks and cookies on
 another (--public-url), so that nothing OpenCode serves shares an origin with
 them. The Hub gives it JUPYTERHUB_API_TOKEN, JUPYTERHUB_API_URL,
 JUPYTERHUB_CLIENT_ID and JUPYTERHUB_OAUTH_CALLBACK_URL; everything else comes
@@ -62,6 +62,7 @@ from .connection_handlers import (
 from .connections import EntraConnection
 from .github import GitHubApp
 from .handlers import (
+    UI_LABEL_LENGTH,
     Enter,
     EntraCallback,
     Health,
@@ -77,6 +78,7 @@ from .handlers import (
     ServiceWorker,
     SignIn,
     Status,
+    UiHome,
 )
 from .hub import HubClient
 from .icons import ICON_ROUTES
@@ -122,8 +124,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--ui-url",
         default=_env("UI_URL"),
         required=_env("UI_URL") is None,
-        help="where browsers reach the OpenCode web UI, a host name of its own, "
-        "e.g. https://assistant-ui.example.org",
+        help="the OpenCode web UI's host name, e.g. https://assistant-ui.example.org: "
+        "each user's web UI is on a name of their own below it (*.assistant-ui...)",
     )
     p.add_argument(
         "--hub-url",
@@ -214,7 +216,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--cookie-secret-file",
         default=_env("COOKIE_SECRET_FILE"),
-        help="file with the secret for this service's own cookies (default: random per start)",
+        help="file with the secret for this service's own cookies and the users' web UI "
+        "host names (default: random per start, so they change at every start)",
     )
     p.add_argument(
         "--max-body-mb",
@@ -367,6 +370,7 @@ def make_app(args: argparse.Namespace) -> web.Application:
         xsrf_cookies=False,
         log_function=log_request,
         tickets={},
+        sessions={},
         signed_out={},
         signin_again={},
         open_requests={},
@@ -377,9 +381,22 @@ def make_app(args: argparse.Namespace) -> web.Application:
         websocket_ping_interval=30,
         websocket_ping_timeout=30,
     )
-    # The OpenCode host: the ticket hand-off, then OpenCode and nothing else.
+    ui_host = re.escape(urllib.parse.urlsplit(options.ui_url).hostname)
+    # The --ui-url host name itself: no web UI (see UiHome). /sw.js removes
+    # a worker an earlier version left registered here.
     app.add_handlers(
-        re.escape(urllib.parse.urlsplit(options.ui_url).hostname) + "$",
+        ui_host + "$",
+        [
+            (r"/_assistant/health", Health),
+            (r"/sw.js", ServiceWorker),
+            *ICON_ROUTES,
+            (r"/(.*)", UiHome),
+        ],
+    )
+    # Each user's own web UI host name (handlers.ui_label): the ticket
+    # hand-off, then OpenCode and nothing else.
+    app.add_handlers(
+        rf"[a-z2-7]{{{UI_LABEL_LENGTH}}}\.{ui_host}$",
         [
             # The balancers check each host name with its own Host header.
             (r"/_assistant/health", Health),

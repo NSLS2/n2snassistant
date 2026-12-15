@@ -10,6 +10,7 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import re
 import sys
 import time
 import urllib.parse
@@ -19,8 +20,10 @@ from tornado.httpclient import HTTPRequest
 from tornado.websocket import websocket_connect
 
 ROUTER = "http://127.0.0.1:8700"
-# The web UI on a host name of its own (the same router, another Host).
-UI = "http://localhost:8700"
+# The web UI's host name (the same router, another Host); each user's web UI
+# is on a host name of their own below it, UI, learnt from Open.
+UI_HOST = "http://localhost:8700"
+UI = None
 OPEN = ROUTER + "/_assistant/open"
 HUB = "http://127.0.0.1:18000"
 GITHUB = "http://127.0.0.1:8610"
@@ -98,11 +101,12 @@ def hub_login(session, url, user, password=None):
 
 
 def main() -> int:
+    global UI
     check("hub up", wait_for(HUB + "/hub/api"))
     check("router up", wait_for(ROUTER + "/_assistant/health"))
     check(
         "health on the web UI's host name too",
-        requests.get(UI + "/_assistant/health", timeout=10).status_code == 200,
+        requests.get(UI_HOST + "/_assistant/health", timeout=10).status_code == 200,
     )
 
     for name in (USER, "e2eadmin"):
@@ -221,16 +225,22 @@ def main() -> int:
         f"{r.url} {r.text[-1500:]}",
     )
     r = s.get(OPEN, allow_redirects=False)
+    mine = re.fullmatch(
+        r"(http://([a-z2-7]{20})\.localhost:8700)/_assistant/enter\?next=%2F",
+        r.headers.get("Location", ""),
+    )
     check(
-        "Open starts the hand-off on the web UI's host name",
-        r.status_code == 302 and r.headers["Location"] == UI + "/_assistant/enter?next=%2F",
+        "Open starts the hand-off on the user's own web UI host name, which does not name them",
+        r.status_code == 302 and mine is not None and USER not in mine.group(2),
         r.headers.get("Location"),
     )
+    UI = mine.group(1)
     r = s.get(r.headers["Location"], allow_redirects=False)
     check(
         "... which sets a nonce there and comes back to Open with its hash",
         r.status_code == 302
         and r.headers["Location"].startswith(OPEN + "?next=%2F&bind=")
+        and r.headers["Location"].endswith("&at=" + UI.split("//")[1].split(".")[0])
         and "assistant-ui-nonce" in r.headers.get("Set-Cookie", ""),
         f"{r.headers.get('Location')} {r.headers.get('Set-Cookie')}",
     )
@@ -277,10 +287,28 @@ def main() -> int:
     )
     check(
         "the web UI host's session is not a router cookie, and the other way round",
-        {c.name for c in s.cookies if c.domain.startswith("localhost")} == {"assistant-ui"}
+        {c.name for c in s.cookies if c.domain.endswith("localhost")} == {"assistant-ui"}
         and "assistant-ui" not in {c.name for c in s.cookies if c.domain == "127.0.0.1"},
         [(c.name, c.domain) for c in s.cookies],
     )
+    # Tornado's signed value: 2|1:0|<len>:<time>|<len>:<name>|<len>:<base64 value>|<sig>
+    cookie = next(c.value for c in s.cookies if c.name == "assistant-ui")
+    value = base64.b64decode(cookie.split("|")[4].split(":", 1)[1]).decode()
+    check(
+        "the session cookie holds an id, not the Hub token",
+        re.fullmatch(r"[A-Za-z0-9_-]{43}", value) is not None,
+        value,
+    )
+    r = s.get(UI_HOST + "/s/x?y=1", allow_redirects=False, headers={"Accept": "text/html"})
+    check(
+        "a page load on the bare web UI host name goes through Open",
+        r.status_code == 302
+        and r.headers["Location"] == OPEN + "?" + urllib.parse.urlencode({"next": "/s/x?y=1"}),
+        r.headers.get("Location"),
+    )
+    other = "http://" + "a" * 20 + ".localhost:8700"
+    r = s.get(other + "/api/info", headers={"Sec-Fetch-Mode": "cors", "Accept": "*/*"})
+    check("another web UI host name is not this user's", r.status_code == 403, r.status_code)
     r = s.get(ROUTER + "/some/old/link?x=1", allow_redirects=False)
     check(
         "an old link into the web UI on the router's host name goes through Open",
@@ -1070,7 +1098,7 @@ def main() -> int:
     check("a browser report cannot sign out", r.status_code == 415, r.status_code)
     # Sign out with a WebSocket of the web UI still open: it is closed too.
     ui_cookies = "; ".join(
-        f"{c.name}={c.value}" for c in s.cookies if c.domain.startswith("localhost")
+        f"{c.name}={c.value}" for c in s.cookies if c.domain.endswith(".localhost")
     )
 
     async def logout_with_open_websocket():

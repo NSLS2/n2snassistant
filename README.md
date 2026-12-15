@@ -34,10 +34,10 @@ not provide.
 ## Request path
 
 ```text
-browser -> load balancer (assistant-ui.example.org:443, the web UI;
+browser -> load balancer (<label>.assistant-ui.example.org:443, a user's web UI;
                           assistant.example.org:443, the router's pages)
         -> router (Hub host; Hub OAuth on assistant.example.org,
-                   a session from a one-time ticket on assistant-ui.example.org)
+                   a session from a one-time ticket on the user's web UI host)
         -> Hub proxy  /user/<name>/<server>/opencode/<path>   (user's Hub token)
         -> user's Jupyter server on a compute node
              -> n2snassistant.server (adds Basic auth)
@@ -51,7 +51,7 @@ starting the server, tokens).
 %%{init: {"flowchart": {"wrappingWidth": 400, "htmlLabels": true}}}%%
 flowchart TB
   user(["User's browser"])
-  lb["Load balancer<br/>assistant-ui.example.org:443 (web UI)<br/>assistant.example.org:443 (router pages)"]
+  lb["Load balancer<br/>*.assistant-ui.example.org:443 (web UI, one host per user)<br/>assistant.example.org:443 (router pages)"]
 
   subgraph HUB["Hub host"]
     router["<b>n2snassistant.router</b><br/>Hub-managed service<br/>Hub OAuth, user-limited scopes"]
@@ -235,37 +235,52 @@ The router answers two host names, on one port:
   callback, the Hub sign-in and the router's `__Host-` cookies. Nothing here
   is ever OpenCode's: a page load of any other path (an old link into the web
   UI) goes to Open, and anything else is a 404.
-- **The web UI's** (`--ui-url`, for example `assistant-ui.example.org`): only
-  OpenCode, the icons, `/sw.js`, `/_assistant/health` (the balancers check each
-  name with its own Host header), a sandboxed 404 for the rest of
-  `/_assistant/*`, and `/_assistant/enter`. A request is the user's only with
-  this host's own session cookie (`__Host-assistant-ui`, HttpOnly, signed, with
-  the user's Hub token), the token still valid for the assistant, and the user
-  not signed out of the assistant since (nor before the router last started: a
-  restart sends every web UI session back through Open). A page load without
-  one, or with the server stopped or the Assistant sign-in due, goes back to
-  Open on the router's host name.
+- **The web UI's**, one per user: `<label>.<ui host>` below `--ui-url` (for
+  example `<label>.assistant-ui.example.org`). The label is 20 characters of an
+  HMAC of the user name keyed with the router's cookie secret, so it stays the
+  same for the user (what the browser keeps for OpenCode, its settings among
+  it, stays too), no two users share an origin, and the host name neither
+  names the user nor can be worked out by anyone but the router. A new cookie
+  secret gives every user a new host name, and OpenCode's settings start again
+  once: keep it in `--cookie-secret-file`. Here are only OpenCode, the icons,
+  `/sw.js`, `/_assistant/health` (the balancers check each name with its own
+  Host header), a sandboxed 404 for the rest of `/_assistant/*`, and
+  `/_assistant/enter`. A request is the user's only on their own host name,
+  with its session cookie (`__Host-assistant-ui`, HttpOnly, signed). The cookie
+  holds a random id; the router keeps the session (the user, their Hub token
+  and when it began) in memory, at most 16 per user for a day. The token must
+  still be valid for the assistant, and the user not signed out of the
+  assistant since (nor before the router last started: a restart sends every
+  web UI session back through Open). A page load without one, or with the
+  server stopped or the Assistant sign-in due, goes back to Open on the
+  router's host name. On `--ui-url`'s own host name there is no web UI: a page
+  load goes to Open, which sends the browser on to the user's own.
 
-**Open the assistant** starts on the web UI's host name:
-`<ui url>/_assistant/enter?next=PATH` sets a nonce in a short-lived HttpOnly
-cookie there and sends the browser to `/_assistant/open?next=PATH&bind=HASH`
-on the router's host name, with the nonce's SHA-256. Open (which, without a
-`bind`, sends the browser to that first step) makes sure the server runs and
+**Open the assistant** starts on the user's web UI host name:
+`<user's ui url>/_assistant/enter?next=PATH` sets a nonce in a short-lived
+HttpOnly cookie there and sends the browser to
+`/_assistant/open?next=PATH&bind=HASH&at=LABEL` on the router's host name, with
+the nonce's SHA-256. Open (which, without a `bind` or from another user's host
+name, sends the browser to that first step) makes sure the server runs and
 the Assistant sign-in is done, then mints a one-time ticket (60 s, kept in the
 router's memory, with the hash) and redirects to
-`<ui url>/_assistant/enter?ticket=...`. That turns it into the session cookie
-only in the browser holding the matching nonce, then redirects on to `PATH`;
+`<user's ui url>/_assistant/enter?ticket=...`. That turns it into a session
+only on that host name and in the browser holding the matching nonce, then
+redirects on to `PATH`;
 so nobody can mint a ticket for their own session and hand it to someone
 else's browser. On the web UI's host name only a page load may come from
 another site; any other request must be same-origin.
 
-Script on the web UI's host name therefore cannot press the router's buttons,
+Script on a web UI host name therefore cannot press the router's buttons,
 read a callback window or plant the router's cookies: all of that is on another
-origin, which also refuses same-site requests. Sign out on the router's host
-name ends the web UI session too.
+origin, which also refuses same-site requests; nor can it reach another
+user's web UI, which is on an origin of its own. Sign out on the router's host
+name ends the user's web UI sessions too.
 
-The deployment needs a DNS name and a certificate for both host names (the
-router serves both on its port), and the load balancer front end for both.
+The deployment needs DNS names and certificates for the router's host name,
+`--ui-url`'s and every name below it (a wildcard, `*.assistant-ui.example.org`;
+the router serves all of them on its port), and the load balancer front end
+for them.
 OAuth redirect URIs stay on the router's host name.
 
 ## Icons

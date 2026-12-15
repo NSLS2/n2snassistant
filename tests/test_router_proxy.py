@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import re
 import time
 import urllib.parse
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ from n2snassistant.router.handlers import (
     SignIn,
     home_link,
     local_path,
+    ui_label,
 )
 from n2snassistant.router.pages import DEFAULT_TEMPLATE
 from n2snassistant.router.proxy import (
@@ -788,10 +790,21 @@ async def test_a_long_url_is_not_kept_for_a_signed_out_user():
     assert e.value.status_code == 414
 
 
-def ui_handler(cookie, model, signed_out=None, open_requests=None, headers=None, path="/"):
+SECRET = b"fake-cookie-secret"
+JDOE = ui_label(SECRET, "jdoe")
+SESSIONS = {"s1": ("jdoe", "t", 100.0), "early": ("jdoe", "t", -1.0)}
+
+
+def ui_handler(
+    cookie, model, signed_out=None, open_requests=None, headers=None, path="/", user="jdoe"
+):
     handler = object.__new__(OpenCode)
     handler.request = SimpleNamespace(
-        protocol="https", method="GET", headers=httputil.HTTPHeaders(headers or {}), path=path
+        protocol="https",
+        method="GET",
+        headers=httputil.HTTPHeaders(headers or {}),
+        path=path,
+        host_name=f"{ui_label(SECRET, user)}.ui.example.org",
     )
     handler.get_secure_cookie = lambda name, max_age_days=None: (
         cookie if name == "__Host-assistant-ui" else None
@@ -802,6 +815,8 @@ def ui_handler(cookie, model, signed_out=None, open_requests=None, headers=None,
 
     handler.application = SimpleNamespace(
         settings={
+            "cookie_secret": SECRET,
+            "sessions": dict(SESSIONS),
             "started": 0,
             "signed_out": signed_out or {},
             "open_requests": {} if open_requests is None else open_requests,
@@ -821,15 +836,15 @@ ALLOWED = {"name": "jdoe", "scopes": ["access:services!service=assistant"]}
 @pytest.mark.parametrize(
     ("cookie", "model", "signed_out", "kept"),
     [
-        (b'{"user": "jdoe", "token": "t", "at": 100}', ALLOWED, {}, True),
+        (b"s1", ALLOWED, {}, True),
         (None, ALLOWED, {}, False),
-        (b"not json", ALLOWED, {}, False),
-        (b'{"user": "jdoe", "token": "t", "at": 100}', None, {}, False),
-        (b'{"user": "jdoe", "token": "t", "at": 100}', {**ALLOWED, "name": "jroe"}, {}, False),
-        (b'{"user": "jdoe", "token": "t", "at": 100}', {**ALLOWED, "scopes": []}, {}, False),
-        (b'{"user": "jdoe", "token": "t", "at": 100}', ALLOWED, {"jdoe": 200}, False),
+        (b"unknown", ALLOWED, {}, False),
+        (b"s1", None, {}, False),
+        (b"s1", {**ALLOWED, "name": "jroe"}, {}, False),
+        (b"s1", {**ALLOWED, "scopes": []}, {}, False),
+        (b"s1", ALLOWED, {"jdoe": 200}, False),
         # minted before this router started
-        (b'{"user": "jdoe", "token": "t", "at": -1}', ALLOWED, {}, False),
+        (b"early", ALLOWED, {}, False),
     ],
 )
 async def test_the_web_ui_session_is_the_users_only_while_it_holds(cookie, model, signed_out, kept):
@@ -837,8 +852,12 @@ async def test_the_web_ui_session_is_the_users_only_while_it_holds(cookie, model
     assert (session == ("jdoe", "t")) is kept
 
 
+async def test_a_session_counts_only_on_the_users_own_host_name():
+    assert await OpenCode.session(ui_handler(b"s1", ALLOWED, user="jroe")) is None
+
+
 async def test_only_a_get_counts_as_a_websocket():
-    cookie = b'{"user": "jdoe", "token": "t", "at": 100}'
+    cookie = b"s1"
     handler = ui_handler(cookie, ALLOWED, None, {}, {"Upgrade": "websocket"})
     handler.request.method = "POST"
     with pytest.raises(web.HTTPError):  # a cross-site POST; counted first
@@ -861,7 +880,7 @@ async def test_one_user_can_hold_only_so_many_connections(kind):
         WEBSOCKETS_PER_USER,
     )
 
-    cookie = b'{"user": "jdoe", "token": "t", "at": 100}'
+    cookie = b"s1"
     path, headers = KINDS[kind]
     limit = {
         "request": REQUESTS_PER_USER,
@@ -894,7 +913,7 @@ async def test_one_user_can_hold_only_so_many_connections(kind):
     ],
 )
 async def test_only_a_get_of_an_asset_counts_as_one(method, path, headers, kind):
-    cookie = b'{"user": "jdoe", "token": "t", "at": 100}'
+    cookie = b"s1"
     handler = ui_handler(
         cookie, ALLOWED, None, {}, {"Sec-Fetch-Site": "same-origin", **headers}, path
     )
@@ -903,20 +922,24 @@ async def test_only_a_get_of_an_asset_counts_as_one(method, path, headers, kind)
     assert handler.kind == kind
 
 
-def enter_handler(ticket, nonce, tickets):
+def enter_handler(ticket, nonce, tickets, user="jdoe", sessions=None):
     sent = {}
     handler = object.__new__(Enter)
-    handler.request = SimpleNamespace(protocol="https")
+    handler.request = SimpleNamespace(
+        protocol="https", host_name=f"{ui_label(SECRET, user)}.ui.example.org"
+    )
     handler.application = SimpleNamespace(
         settings={
             "assistant": SimpleNamespace(public_url="https://assistant.example.org"),
             "tickets": tickets,
+            "cookie_secret": SECRET,
+            "sessions": {} if sessions is None else sessions,
         }
     )
     handler.get_argument = lambda name, default="": {"ticket": ticket}.get(name, default)
     handler.get_secure_cookie = lambda name, max_age_days=None: nonce
     handler.clear_cookie = lambda *a, **k: None
-    handler.set_secure_cookie = lambda name, value, **kw: sent.update(cookie=name)
+    handler.set_secure_cookie = lambda name, value, **kw: sent.update(cookie=name, value=value)
     handler.set_header = lambda k, v: sent.setdefault("headers", {}).update({k: v})
     handler.redirect = lambda url: sent.update(to=url)
     Enter.get(handler)
@@ -932,25 +955,31 @@ async def test_one_user_has_only_a_few_hand_offs_under_way():
     async def ready(next_url=""):
         return True
 
-    def open_once(next_url):
+    def open_once(next_url, at=JDOE):
         handler = object.__new__(Open)
         handler._current_user = {"name": "jdoe"}
         handler.hub_auth = SimpleNamespace(get_token=lambda h: "t")
         handler.application = SimpleNamespace(
             settings={
                 "tickets": tickets,
+                "cookie_secret": SECRET,
                 "assistant": SimpleNamespace(ui_url="https://ui.example.org"),
             }
         )
         handler.signed_out_here = lambda: False
         handler.ensure_ready = ready
-        args = {"next": next_url, "bind": "a" * 64}
+        args = {"next": next_url, "bind": "a" * 64, "at": at}
         handler.get_argument = lambda name, default="": args.get(name, default)
         handler.redirect = lambda url: shown.update(to=url)
         return Open.get.__wrapped__(handler)
 
+    mine = f"https://{ui_label(SECRET, 'jdoe')}.ui.example.org/_assistant/enter?"
+    # A nonce made on another host name: the hand-off starts again on jdoe's own.
+    await open_once("/x", at=ui_label(SECRET, "jroe"))
+    assert shown["to"] == mine + "next=%2Fx" and "theirs" in tickets and len(tickets) == 1
     for _ in range(TICKETS_PER_USER + 3):
         await open_once("/x")
+    assert shown["to"].startswith(mine + "ticket=")
     mine = [e for e in tickets.values() if e[0] == "jdoe"]
     assert len(mine) == TICKETS_PER_USER and "theirs" in tickets
     await open_once("/" + "y" * NEXT_MAX)
@@ -966,11 +995,17 @@ def test_a_ticket_works_once_only_in_the_browser_that_asked_for_it():
             "old": ("jdoe", "t", "/x", time.monotonic() - 1, bind, 100.0),
         }
 
-    shared = tickets()
-    sent = enter_handler("good", b"n0nce", shared)
+    shared, sessions = tickets(), {}
+    sent = enter_handler("good", b"n0nce", shared, sessions=sessions)
     # A new session starts with nothing the browser kept for the host name.
     assert sent.pop("headers")["Clear-Site-Data"] == '"cache"'
+    # The browser holds an id only; the Hub token stays with the router.
+    sid = sent.pop("value")
     assert sent == {"cookie": "__Host-assistant-ui", "to": "/x"}
+    assert sessions == {sid: ("jdoe", "t", 100.0)}
+    # On another user's host name: refused.
+    sent = enter_handler("good", b"n0nce", tickets(), user="jroe")
+    assert sent == {"to": "https://assistant.example.org/"}
     # Again, expired, or in another browser (no nonce, or another one): refused.
     for ticket, nonce, store in (
         ("good", b"n0nce", shared),
@@ -989,6 +1024,7 @@ def test_a_hand_off_starts_on_the_web_ui_host_with_a_nonce():
     query = urllib.parse.parse_qs(to.query)
     assert to.netloc == "assistant.example.org" and to.path == "/_assistant/open"
     assert query["next"] == ["/"] and len(query["bind"][0]) == 64
+    assert query["at"] == [ui_label(SECRET, "jdoe")]
 
 
 @pytest.mark.parametrize("cls", [ServerPage, OAuthCallback])
@@ -1204,3 +1240,62 @@ async def test_a_page_still_held_when_the_backend_fails_is_answered_502():
     assert e.value.status_code == 502
     assert handler.out == b"" and not handler.closed
     assert proxy.totals["held"] == 0
+
+
+def test_each_user_has_a_host_name_of_their_own_that_names_nobody():
+    jdoe = ui_label(SECRET, "jdoe")
+    assert jdoe == ui_label(SECRET, "jdoe") and len(jdoe) == 20
+    assert re.fullmatch(r"[a-z2-7]{20}", jdoe) and "jdoe" not in jdoe
+    assert jdoe != ui_label(SECRET, "jroe") and jdoe != ui_label(b"another-secret", "jdoe")
+
+
+def test_one_user_holds_only_so_many_sessions_and_none_too_old():
+    from n2snassistant.router.handlers import SESSIONS_PER_USER, UI_SESSION_DAYS
+
+    bind = hashlib.sha256(b"n0nce").hexdigest()
+    old = time.time() - UI_SESSION_DAYS * 86400 - 1
+    now = time.time()
+    sessions = {f"s{n}": ("jdoe", "t", now - 100 + n) for n in range(SESSIONS_PER_USER)}
+    sessions |= {"stale": ("jroe", "t", old), "theirs": ("jroe", "t", time.time())}
+    ticket = {"good": ("jdoe", "t", "/", time.monotonic() + 60, bind, time.time())}
+    sent = enter_handler("good", b"n0nce", ticket, sessions=sessions)
+    mine = [sid for sid, e in sessions.items() if e[0] == "jdoe"]
+    assert len(mine) == SESSIONS_PER_USER and sent["value"] in mine and "s0" not in mine
+    assert "stale" not in sessions and "theirs" in sessions
+
+
+def test_sign_out_forgets_the_users_sessions():
+    handler = object.__new__(Base)
+    handler._current_user = {"name": "jdoe"}
+    sessions = {"a": ("jdoe", "t", 1.0), "b": ("jroe", "t", 1.0)}
+    handler.application = SimpleNamespace(settings={"sessions": sessions, "open_requests": {}})
+    handler.end_open_requests()
+    assert sessions == {"b": ("jroe", "t", 1.0)}
+
+
+@pytest.mark.parametrize(
+    ("headers", "to"),
+    [
+        (
+            {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
+            "https://assistant.example.org/_assistant/open?next=%2Fs%2Fx%3Fa%3D1",
+        ),
+        ({"Accept": "*/*"}, None),
+    ],
+)
+def test_the_bare_web_ui_host_sends_a_page_load_on_through_open(headers, to):
+    from n2snassistant.router.handlers import UiHome
+
+    handler = object.__new__(UiHome)
+    handler.request = SimpleNamespace(query="a=1&token=x", headers=httputil.HTTPHeaders(headers))
+    handler.application = SimpleNamespace(
+        settings={"assistant": SimpleNamespace(public_url="https://assistant.example.org")}
+    )
+    sent = {}
+    handler.redirect = lambda url: sent.update(to=url)
+    if to is None:
+        with pytest.raises(web.HTTPError):
+            UiHome.get(handler, "s/x")
+    else:
+        UiHome.get(handler, "s/x")
+        assert sent["to"] == to
