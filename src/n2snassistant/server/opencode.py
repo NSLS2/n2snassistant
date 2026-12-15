@@ -63,7 +63,9 @@ def free_port(address: str, port_range: str) -> int:
     """A port of `port_range` (LO-HI) that is free on `address` right now; the
     launcher checks again and refuses to start if it has been taken in between.
     The range stays below the kernel's ephemeral range, as bwopencode2's own
-    does, so an outgoing connection never takes the port."""
+    does, so an outgoing connection never takes the port. When every port of
+    the range is taken (other users on the node may listen there too), the
+    kernel picks one; the listener check still guards the password."""
     lo, hi = (int(x) for x in port_range.split("-", 1))
     ports = list(range(lo, hi + 1))
     random.shuffle(ports)
@@ -77,7 +79,12 @@ def free_port(address: str, port_range: str) -> int:
             continue
         finally:
             s.close()
-    raise web.HTTPError(503, f"no free port in {port_range} on {address}")
+    with socket.socket() as s:
+        try:
+            s.bind((address, 0))
+        except OSError as e:
+            raise web.HTTPError(503, f"no free port on {address}: {e}") from None
+        return s.getsockname()[1]
 
 
 def listener_uids(address: str, port: int) -> set[int] | None:
@@ -109,9 +116,9 @@ async def restart_in(state: dict, config, profile) -> None:
         if proc is not None and hasattr(proc, "kill"):
             await proc.kill()
         if "password" in state:
-            state["password"] = secrets.token_hex(24)
             if not config.opencode_port:
                 state["port"] = free_port(state["address"], config.opencode_port_range)
+            state["password"] = secrets.token_hex(24)
 
 
 class OpenCodeProxyHandler(SuperviseAndProxyHandler):
@@ -126,13 +133,15 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
         super().initialize(state)
         self.assistant = config
         if "password" not in state:
-            state["password"] = secrets.token_hex(24)
-            state["address"] = publish_address()
-            state["port"] = (
+            # All three at once, once a port is found: "password" marks the
+            # state as complete.
+            address = publish_address()
+            port = (
                 int(config.opencode_port)
                 if config.opencode_port
-                else free_port(state["address"], config.opencode_port_range)
+                else free_port(address, config.opencode_port_range)
             )
+            state.update(address=address, port=port, password=secrets.token_hex(24))
         self.host_allowlist = ["localhost", "127.0.0.1", state["address"]]
 
     # The address the sandbox publishes on, instead of localhost.

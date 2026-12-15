@@ -196,7 +196,8 @@ class AssistantServerExtension(ExtensionApp):
     opencode_port_range = Unicode(
         "24800-24899",
         help="Ports to choose from (LO-HI) on the user's publish address. Keep it apart "
-        "from the launcher's own --serve range and below the kernel's ephemeral range.",
+        "from the launcher's own --serve range and below the kernel's ephemeral range. "
+        "When every one is taken, the kernel picks a port.",
     ).tag(config=True)
     unverified_listener = Bool(
         False,

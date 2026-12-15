@@ -304,3 +304,14 @@ async def test_the_sandbox_starts_only_after_a_required_sign_in(
             await OpenCodeProxyHandler.ensure_process(handler)
         assert e.value.status_code == 403
     assert started == ([True] if starts else [])
+
+
+def test_a_range_taken_by_others_still_gives_a_port():
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        held = taken.getsockname()[1]
+        port = opencode.free_port("127.0.0.1", f"{held}-{held}")
+        assert port != held
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", port))
