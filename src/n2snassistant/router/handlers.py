@@ -4,7 +4,7 @@ The router's own host name (--public-url):
 
     /_assistant/health          no auth; for the load balancer's check
     /_assistant/open            the server running and signed in, then a ticket
-                                for the web UI's host name (Open)
+                                for the user's own web UI host name (Open)
     /_assistant/signin          the same, then the landing page; a POST (same
                                 origin) starts a stopped server, and is "Sign
                                 in again" after Sign out
@@ -17,12 +17,15 @@ The router's own host name (--public-url):
     /sw.js                      a service worker that removes itself (no auth)
     /                           the landing page; any other page load goes to Open
 
-The web UI's host name (--ui-url):
+Each user's own web UI host name, <label>.<--ui-url host> (ui_label):
 
     /_assistant/health          no auth
     /_assistant/enter           the two ends of the ticket hand-off (Enter)
     /<anything else>            the OpenCode web UI on the user's server, with
                                 this host's own session cookie (OpenCode)
+
+The --ui-url host name itself: /_assistant/health, /sw.js, the icons, and a
+page load goes to Open (UiHome). Any other name below it is a 404 (NotHere).
 
 On the router's host name every request except /_assistant/health,
 /_assistant/hub, /sw.js, the icons and the static files is authenticated with
@@ -619,7 +622,7 @@ class Logout(Base):
 
 class Open(Base):
     """The way into the OpenCode web UI: the server running and signed in,
-    then the UI on its own host name, at `next` (a path there)."""
+    then the UI on the user's own host name, at `next` (a path there)."""
 
     @web.authenticated
     async def get(self):
@@ -942,12 +945,14 @@ def ui_cookie(request, base: str = UI_COOKIE) -> tuple[str, bool]:
 
 
 class Enter(PathOnlyLogs, web.RequestHandler):
-    """/_assistant/enter on the web UI's host name, the two ends of a hand-off.
-    Without a ticket: a nonce in a short-lived cookie here, then Open on the
-    router's host name with the nonce's hash. With a ticket (from Open): the
-    ticket becomes this host's session cookie, but only in the browser that
-    holds the matching nonce, so nobody can hand their own session to someone
-    else's browser. The 302s mean no page ever has the ticket in its address."""
+    """/_assistant/enter on the user's web UI host name, the two ends of a
+    hand-off. Without a ticket: a nonce in a short-lived cookie here, then
+    Open on the router's host name with the nonce's hash and this host's
+    label. With a ticket (from Open): the ticket becomes a session (its id in
+    this host's cookie), but only on the ticket user's own host name and in
+    the browser that holds the matching nonce, so nobody can hand their own
+    session to someone else's browser. The 302s mean no page ever has the
+    ticket in its address."""
 
     def get(self):
         conf = self.settings["assistant"]
@@ -1049,10 +1054,11 @@ class NotHere(PathOnlyLogs, web.RequestHandler):
 
 
 class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
-    """The OpenCode web UI, HTTP and WebSocket, on its own host name. A request
-    is the user's only with this host's session cookie (from Enter), its Hub
-    token still valid and the user not signed out of the assistant since; a
-    page load without one goes back to Open on the router's host name."""
+    """The OpenCode web UI, HTTP and WebSocket, on the user's own host name. A
+    request is the user's only with this host's session cookie (from Enter),
+    the session's Hub token still valid and the user not signed out of the
+    assistant since; a page load without one goes back to Open on the
+    router's host name."""
 
     @property
     def conf(self):

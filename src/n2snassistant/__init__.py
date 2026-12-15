@@ -8,7 +8,7 @@ Two halves, one package:
   password, and keeps the user's Entra ID tokens for the NSLS-II APIs in a
   helper process that writes short-lived access-token files for the sandbox.
 - `n2snassistant.router`: a JupyterHub-managed service on the Hub host that
-  gives the OpenCode web UI its own host name, signs the user in with Hub
+  gives each user's OpenCode web UI a host name of their own, signs the user in with Hub
   OAuth, starts their named server when needed, and forwards HTTP, server-sent
   events and WebSockets to it through the Hub proxy with the user's own token.
 """

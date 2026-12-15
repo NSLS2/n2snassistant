@@ -235,6 +235,7 @@ def main() -> int:
         r.headers.get("Location"),
     )
     UI = mine.group(1)
+    print(f"info the web UI of {USER} is on {UI}")
     r = s.get(r.headers["Location"], allow_redirects=False)
     check(
         "... which sets a nonce there and comes back to Open with its hash",

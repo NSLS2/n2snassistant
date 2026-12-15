@@ -10,7 +10,7 @@ not provide.
 | Module | Runs on | As | What it does |
 | --- | --- | --- | --- |
 | `n2snassistant.server` | a compute node, inside the user's Jupyter server | the user | Starts `bwopencode2 --serve-headless`, proxies `/opencode/` to it with the server's password, and keeps the user's Entra ID tokens for the site's APIs in a helper process that writes short-lived access-token files for the sandbox to mount |
-| `n2snassistant.router` | the Hub host, as a Hub-managed service | a service account | Gives the OpenCode web UI its own host name: Hub OAuth sign-in with user-limited scopes, starts the user's named server, forwards HTTP, server-sent events and WebSockets through the Hub proxy with the user's own token, and relays the Entra sign-in to the user's server |
+| `n2snassistant.router` | the Hub host, as a Hub-managed service | a service account | Gives each user's OpenCode web UI a host name of their own: Hub OAuth sign-in with user-limited scopes, starts the user's named server, forwards HTTP, server-sent events and WebSockets through the Hub proxy with the user's own token, and relays the Entra sign-in to the user's server |
 
 ## Why
 
@@ -151,8 +151,10 @@ sequenceDiagram
   S-->>R: ok
   R-->>U: redirect to the page the user asked for
 
-  Note over U,O: 4. OpenCode
-  U->>R: GET /
+  Note over U,O: 4. OpenCode, on the user's own web UI host name
+  U->>R: Open: a one-time ticket for <label>.<ui host> (see "Host names")
+  U->>R: GET <label>.<ui host>/ with the session cookie (a random id)
+  R->>R: session id -> user and Hub token (kept by the router)
   R->>S: GET /assistant/status (once per server, then cached 10 min)
   S-->>R: signed_in: true
   R->>S: /user/<name>/<server>/opencode/ + user's Hub token
@@ -283,7 +285,7 @@ name ends the user's web UI sessions too.
 The deployment needs DNS names and certificates for the router's host name,
 `--ui-url`'s and every name below it (a wildcard, `*.assistant-ui.example.org`;
 the router serves all of them on its port), and the load balancer front end
-for them.
+for them, which must pass the browser's `Host` on unchanged.
 OAuth redirect URIs stay on the router's host name.
 
 ## Icons
@@ -316,8 +318,8 @@ who also use notebooks. It never starts a server. **Sign in** is `/_assistant/si
 the Hub sign-in and the Assistant sign-in, as for any page load, then the
 landing page, so a profile can be chosen before OpenCode starts (the sandbox
 starts at the first request to the web UI). **Open the assistant** is
-`/_assistant/open`: the same, then the web UI on its own host name (see "Two
-host names").
+`/_assistant/open`: the same, then the web UI on the user's own host name (see
+"Host names").
 
 Only the user's own same-origin form POST starts a stopped server: a page load
 (a link from elsewhere, a bookmark, the return from the Hub sign-in) finds the
@@ -371,8 +373,9 @@ script, which the router refuses and a cached copy would not reach. A page
 load after the first then needs few of its hundred or so files. The hand-off
 that starts a web UI session (`/_assistant/enter`) also sends
 `Clear-Site-Data: "cache"`, so a session starts with nothing the browser kept
-for the host name, assets included. A reply is therefore always the one
-OpenCode sends now, for the session that asked.
+in its cache for the host name, assets included (OpenCode's settings, in the
+browser's storage for the user's host name, stay). A reply is therefore always
+the one OpenCode sends now, for the session that asked.
 
 The router reads a reply from OpenCode only as fast as the browser takes it
 (a large download to a slow browser waits in OpenCode, not in the router), and
@@ -387,14 +390,15 @@ user's WebSockets together at most 32 MiB and everyone's 256 MiB
 again later). The router pings each browser WebSocket every 30 seconds and
 closes one that has not answered within 30. One user may have 256 requests, 512
 asset requests (a `GET` below `/_assets/`, which are also ended after 60
-seconds, `ASSETS_PER_USER`, `ASSET_TIMEOUT`) and 64 WebSockets open on the web
-UI's host name at once (`REQUESTS_PER_USER`, `WEBSOCKETS_PER_USER` in
+seconds, `ASSETS_PER_USER`, `ASSET_TIMEOUT`) and 64 WebSockets open on their
+web UI host name at once (`REQUESTS_PER_USER`, `WEBSOCKETS_PER_USER` in
 `router/handlers.py`), each counted apart; one more is refused with `429`. A
 page load asks for about a hundred files at once, so the limits must stay well
 above that. A request counts until its reply from OpenCode is over, even when
 the browser has gone. A request body may be 16 MiB (`--max-body-mb`) and must arrive
 within 120 seconds. One user may have 8
-hand-offs under way (`TICKETS_PER_USER`).
+hand-offs under way (`TICKETS_PER_USER`) and 16 web UI sessions
+(`SESSIONS_PER_USER`, one per browser; the oldest goes first).
 
 Every page the router writes (the landing page, connections, sign-in messages,
 errors, the waiting page) goes through one HTML template with three markers,
