@@ -21,6 +21,8 @@ Each user's own web UI host name, <label>.<--ui-url host> (ui_label):
 
     /_assistant/health          no auth
     /_assistant/enter           the two ends of the ticket hand-off (Enter)
+    /_assistant/*               otherwise a sandboxed 404 (Reserved)
+    /sw.js, the icons           no auth, as on the router's host name
     /<anything else>            the OpenCode web UI on the user's server, with
                                 this host's own session cookie (OpenCode)
 

@@ -19,7 +19,7 @@ not provide.
   at `/user/<name>/<server>/...` like other proxied apps. The router gives each
   user's web UI a host name of their own and maps every request to the user's
   server. The
-  router's own pages, OAuth callbacks and cookies are on a second host name,
+  router's own pages, OAuth callbacks and cookies are on another host name,
   which OpenCode never shares (see "Host names").
 - jupyter-server-proxy connects to `localhost` only; the sandbox publishes on
   a per-user loopback address (`127.H1.H2.1`, a function of the uid). The
@@ -273,7 +273,7 @@ router's memory, with the hash) and redirects to
 only on that host name and in the browser holding the matching nonce, then
 redirects on to `PATH`;
 so nobody can mint a ticket for their own session and hand it to someone
-else's browser. On the web UI's host name only a page load may come from
+else's browser. On a web UI host name only a page load may come from
 another site; any other request must be same-origin.
 
 Script on a web UI host name therefore cannot press the router's buttons,
@@ -285,7 +285,8 @@ name ends the user's web UI sessions too.
 The deployment needs DNS names and certificates for the router's host name,
 `--ui-url`'s and every name below it (a wildcard, `*.assistant-ui.example.org`;
 the router serves all of them on its port), and the load balancer front end
-for them, which must pass the browser's `Host` on unchanged.
+for them, which must pass the browser's `Host` on unchanged. The router's host
+name must not be a name below `--ui-url`'s (those are the web UI's, or a 404).
 OAuth redirect URIs stay on the router's host name.
 
 ## Icons
@@ -355,11 +356,11 @@ without the buttons, so pages cannot fill the router's memory. Nothing else is
 changed. OpenCode's Content-Security-Policy allows inline styles but no outside
 script, so they are plain links.
 
-Nothing from the web UI is kept by the browser: every proxied reply goes out
-with `Cache-Control: no-store` in place of the caching headers OpenCode sent
-(`Cache-Control`, `Expires`, `Age`, `ETag`, `Last-Modified`, `Pragma`), a
-permanent redirect (`301`, `308`) as the matching temporary one, and the
-browser's conditional headers (`If-None-Match`, `If-Modified-Since`,
+Nothing from the web UI is kept in the browser's cache: every proxied reply
+goes out with `Cache-Control: no-store` in place of the caching headers
+OpenCode sent (`Cache-Control`, `Expires`, `Age`, `ETag`, `Last-Modified`,
+`Pragma`), a permanent redirect (`301`, `308`) as the matching temporary
+one, and the browser's conditional headers (`If-None-Match`, `If-Modified-Since`,
 `If-Range`) are not passed on (with `If-Range`, neither is its `Range`, so the
 whole reply comes back); a `304` from OpenCode is answered `502`. The one
 exception is a whole (`200`) reply to a `GET` below `/_assets/`, the web UI's

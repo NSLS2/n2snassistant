@@ -82,7 +82,8 @@ c.JupyterHub.services = [
             "127.0.0.1",
             "--public-url",
             "http://127.0.0.1:8700",
-            # The web UI's own host name: the same router, another Host.
+            # The web UI's host name: each user's web UI is on a name of their
+            # own below it, served by the same router.
             "--ui-url",
             "http://localhost:8700",
             "--hub-url",
