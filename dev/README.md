@@ -29,6 +29,13 @@ Ports used: 18000 (Hub proxy), 18001 (proxy API), 18081 (Hub), 8700 (router),
 8600 (fake Entra), 8899 (smoke test server). State and logs go to `dev/.run/`
 (ignored by git). A run stops leftovers of an earlier one first.
 
+The router's pages are on `127.0.0.1:8700`; the web UI is on the user's own
+name below `localhost`, `<label>.localhost:8700` (the end-to-end test learns
+it from the router's redirect). The machine must resolve names under
+`.localhost` to the loopback address, as systemd's `nss-myhostname` and
+systemd-resolved do; if it does not, add the name the test prints to
+`/etc/hosts`.
+
 Another account on the same machine can reach these loopback ports. The test
 Hub therefore takes only a password made for that run, and the smoke test
 sends its token only to a port this user holds (on macOS, which has no

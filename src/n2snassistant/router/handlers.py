@@ -1,10 +1,10 @@
-"""Router request handlers, on two host names (see the README, "Two host names").
+"""Router request handlers, on several host names (see the README, "Host names").
 
 The router's own host name (--public-url):
 
     /_assistant/health          no auth; for the load balancer's check
     /_assistant/open            the server running and signed in, then a ticket
-                                for the web UI's host name (Open)
+                                for the user's own web UI host name (Open)
     /_assistant/signin          the same, then the landing page; a POST (same
                                 origin) starts a stopped server, and is "Sign
                                 in again" after Sign out
@@ -17,12 +17,17 @@ The router's own host name (--public-url):
     /sw.js                      a service worker that removes itself (no auth)
     /                           the landing page; any other page load goes to Open
 
-The web UI's host name (--ui-url):
+Each user's own web UI host name, <label>.<--ui-url host> (ui_label):
 
     /_assistant/health          no auth
     /_assistant/enter           the two ends of the ticket hand-off (Enter)
+    /_assistant/*               otherwise a sandboxed 404 (Reserved)
+    /sw.js, the icons           no auth, as on the router's host name
     /<anything else>            the OpenCode web UI on the user's server, with
                                 this host's own session cookie (OpenCode)
+
+The --ui-url host name itself: /_assistant/health, /sw.js, the icons, and a
+page load goes to Open (UiHome). Any other name below it is a 404 (NotHere).
 
 On the router's host name every request except /_assistant/health,
 /_assistant/hub, /sw.js, the icons and the static files is authenticated with
@@ -34,6 +39,7 @@ completed (redirecting to Entra, silently when possible).
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -54,8 +60,15 @@ from .pages import QUOTES, STARTING_BODY, landing_public, landing_user, render, 
 from .proxy import WebSocketRelay, proxy_http
 
 SIGNIN_COOKIE = "assistant-signin"
-# The web UI's session on its own host name (see Enter and OpenCode).
+# The web UI's session on its own host name (see Enter and OpenCode): a random
+# id; the router keeps what it stands for (settings["sessions"]).
 UI_COOKIE = "assistant-ui"
+# Web UI sessions one user may hold at once (one per browser: a new hand-off
+# replaces the browser's own).
+SESSIONS_PER_USER = 16
+# The web UI's host name for one user: a label of this many characters
+# (ui_label) in front of the --ui-url host name.
+UI_LABEL_LENGTH = 20
 # The web UI host's half of a hand-off: a nonce in a cookie there, its hash in
 # the ticket, so a ticket is redeemed only by the browser that asked for it.
 UI_NONCE_COOKIE = "assistant-ui-nonce"
@@ -81,6 +94,29 @@ ASSET_PREFIX = "/_assets/"
 ASSET_TIMEOUT = 60
 # "Open the assistant": the server running and signed in, then the web UI.
 OPEN_URL = "/_assistant/open"
+
+
+def ui_label(secret: bytes | str, user: str) -> str:
+    """The user's own label in front of the web UI's host name: the same for
+    as long as the cookie secret, so what the browser keeps for the web UI
+    (OpenCode's settings) stays, and no other user's pages share the origin.
+    Keyed, so the host name tells nobody the user name, and nobody but the
+    router can make a link to another user's web UI."""
+    key = secret.encode() if isinstance(secret, str) else secret
+    digest = hmac.new(key, b"assistant-ui-host\0" + user.encode(), hashlib.sha256).digest()
+    return base64.b32encode(digest).decode().lower()[:UI_LABEL_LENGTH]
+
+
+def user_ui_url(settings: dict, user: str) -> str:
+    """The user's web UI: --ui-url with the user's label in front."""
+    parts = urllib.parse.urlsplit(settings["assistant"].ui_url)
+    return f"{parts.scheme}://{ui_label(settings['cookie_secret'], user)}.{parts.netloc}"
+
+
+def host_label(request) -> str:
+    """The first label of the request's host name (the router serves the web UI
+    only on <label>.<the --ui-url host name>)."""
+    return request.host_name.split(".", 1)[0]
 
 
 def home_link(public_url: str, user: str) -> bytes:
@@ -213,7 +249,11 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
         return self.get_secure_cookie(full, max_age_days=SIGNED_OUT_DAYS) is not None
 
     def end_open_requests(self) -> None:
-        """Close what the user's web UI still has open (WebSockets, streams)."""
+        """Close what the user's web UI still has open (WebSockets, streams),
+        and forget its sessions."""
+        sessions = self.settings["sessions"]
+        for sid in [sid for sid, entry in sessions.items() if entry[0] == self.user_name]:
+            del sessions[sid]
         # Each request leaves the set itself when it is really over (forget),
         # so one whose upstream lingers after end() still counts.
         for handler in list(self.settings["open_requests"].get(self.user_name, ())):
@@ -584,7 +624,7 @@ class Logout(Base):
 
 class Open(Base):
     """The way into the OpenCode web UI: the server running and signed in,
-    then the UI on its own host name, at `next` (a path there)."""
+    then the UI on the user's own host name, at `next` (a path there)."""
 
     @web.authenticated
     async def get(self):
@@ -595,11 +635,14 @@ class Open(Base):
         if self.signed_out_here():
             return self.signed_out_page(next_url)
         bind = self.get_argument("bind", "")
-        if not re.fullmatch(r"[0-9a-f]{64}", bind):
-            # Every hand-off starts on the web UI's host name, which binds it
-            # to this browser (see Enter).
+        ui_url = user_ui_url(self.settings, self.user_name)
+        if not re.fullmatch(r"[0-9a-f]{64}", bind) or self.get_argument("at", "") != ui_label(
+            self.settings["cookie_secret"], self.user_name
+        ):
+            # Every hand-off starts on the user's own web UI host name, which
+            # binds it to this browser (see Enter).
             query = urllib.parse.urlencode({"next": next_url})
-            return self.redirect(f"{self.conf.ui_url}/_assistant/enter?{query}")
+            return self.redirect(f"{ui_url}/_assistant/enter?{query}")
         if await self.ensure_ready(next_url):
             # The web UI is on a host name of its own, which sees none of this
             # host's cookies: a one-time ticket in the URL hands the session
@@ -623,7 +666,7 @@ class Open(Base):
                 bind,
                 arrived,
             )
-            self.redirect(f"{self.conf.ui_url}/_assistant/enter?ticket={ticket}")
+            self.redirect(f"{ui_url}/_assistant/enter?ticket={ticket}")
 
 
 class SignIn(Base):
@@ -904,12 +947,14 @@ def ui_cookie(request, base: str = UI_COOKIE) -> tuple[str, bool]:
 
 
 class Enter(PathOnlyLogs, web.RequestHandler):
-    """/_assistant/enter on the web UI's host name, the two ends of a hand-off.
-    Without a ticket: a nonce in a short-lived cookie here, then Open on the
-    router's host name with the nonce's hash. With a ticket (from Open): the
-    ticket becomes this host's session cookie, but only in the browser that
-    holds the matching nonce, so nobody can hand their own session to someone
-    else's browser. The 302s mean no page ever has the ticket in its address."""
+    """/_assistant/enter on the user's web UI host name, the two ends of a
+    hand-off. Without a ticket: a nonce in a short-lived cookie here, then
+    Open on the router's host name with the nonce's hash and this host's
+    label. With a ticket (from Open): the ticket becomes a session (its id in
+    this host's cookie), but only on the ticket user's own host name and in
+    the browser that holds the matching nonce, so nobody can hand their own
+    session to someone else's browser. The 302s mean no page ever has the
+    ticket in its address."""
 
     def get(self):
         conf = self.settings["assistant"]
@@ -930,6 +975,9 @@ class Enter(PathOnlyLogs, web.RequestHandler):
                 {
                     "next": local_path(self.get_argument("next", "/")),
                     "bind": hashlib.sha256(nonce.encode()).hexdigest(),
+                    # Open sends the browser on to the user's own host name
+                    # when this is not it.
+                    "at": host_label(self.request),
                 }
             )
             return self.redirect(f"{conf.public_url}{OPEN_URL}?{query}")
@@ -942,14 +990,29 @@ class Enter(PathOnlyLogs, web.RequestHandler):
             or entry[3] < time.monotonic()
             or raw is None
             or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), entry[4])
+            or host_label(self.request) != ui_label(self.settings["cookie_secret"], entry[0])
         ):
             return self.redirect(f"{conf.public_url}/")
         user, token, next_url, _, _, minted = entry
         name, _ = ui_cookie(self.request)
+        # The browser gets only an id; the Hub token stays here. Dated from the
+        # ticket, so a Sign out after it was minted counts.
+        sessions = self.settings["sessions"]
+        # This browser's earlier session here is replaced, not kept beside it.
+        earlier = self.get_secure_cookie(name, max_age_days=UI_SESSION_DAYS)
+        if earlier:
+            sessions.pop(earlier.decode(), None)
+        expired = time.time() - UI_SESSION_DAYS * 86400
+        for old in [sid for sid, e in sessions.items() if e[2] < expired]:
+            del sessions[old]
+        mine = sorted((e[2], sid) for sid, e in sessions.items() if e[0] == user)
+        for _, old in mine[: max(0, len(mine) - SESSIONS_PER_USER + 1)]:
+            del sessions[old]
+        sid = secrets.token_urlsafe(32)
+        sessions[sid] = (user, token, minted)
         self.set_secure_cookie(
             name,
-            # Dated from the ticket, so a Sign out after it was minted counts.
-            json.dumps({"user": user, "token": token, "at": minted}),
+            sid,
             expires_days=None,
             httponly=True,
             secure=https,
@@ -964,11 +1027,40 @@ class Enter(PathOnlyLogs, web.RequestHandler):
         self.redirect(next_url)
 
 
+class UiHome(PathOnlyLogs, web.RequestHandler):
+    """The --ui-url host name itself, where no web UI runs (each user has a
+    host name of their own below it): a page load goes to Open, which sends
+    the browser on to the user's own."""
+
+    def get(self, path):
+        if not is_navigation(self.request):
+            raise web.HTTPError(404)
+        # Left by versions that served every user's web UI here: their session
+        # cookie (which held the Hub token) and the storage they shared.
+        for base in (UI_COOKIE, UI_NONCE_COOKIE):
+            cookie, https = ui_cookie(self.request, base)
+            self.clear_cookie(cookie, path="/", secure=https, samesite="Lax")
+        self.set_header("Clear-Site-Data", '"storage"')
+        query = without_token(self.request.query)
+        next_url = local_path("/" + path + ("?" + query if query else ""))
+        conf = self.settings["assistant"]
+        self.redirect(f"{conf.public_url}{OPEN_URL}?" + urllib.parse.urlencode({"next": next_url}))
+
+
+class NotHere(PathOnlyLogs, web.RequestHandler):
+    """Any other name below --ui-url's host name: neither a user's web UI nor
+    the router's pages."""
+
+    def prepare(self):
+        raise web.HTTPError(404)
+
+
 class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
-    """The OpenCode web UI, HTTP and WebSocket, on its own host name. A request
-    is the user's only with this host's session cookie (from Enter), its Hub
-    token still valid and the user not signed out of the assistant since; a
-    page load without one goes back to Open on the router's host name."""
+    """The OpenCode web UI, HTTP and WebSocket, on the user's own host name. A
+    request is the user's only with this host's session cookie (from Enter),
+    the session's Hub token still valid and the user not signed out of the
+    assistant since; a page load without one goes back to Open on the
+    router's host name."""
 
     @property
     def conf(self):
@@ -985,11 +1077,13 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
 
     async def session(self) -> tuple[str, str] | None:
         name, _ = ui_cookie(self.request)
-        raw = self.get_secure_cookie(name, max_age_days=UI_SESSION_DAYS)
-        try:
-            session = json.loads(raw) if raw else None
-            user, token, at = session["user"], session["token"], float(session["at"])
-        except (ValueError, TypeError, KeyError):
+        sid = self.get_secure_cookie(name, max_age_days=UI_SESSION_DAYS)
+        entry = self.settings["sessions"].get(sid.decode()) if sid else None
+        if entry is None:
+            return None
+        user, token, at = entry
+        # Only on the user's own host name (the cookie is this host's only).
+        if host_label(self.request) != ui_label(self.settings["cookie_secret"], user):
             return None
         # Minted before a Sign out, or before this router started: refused.
         if at <= max(self.settings["signed_out"].get(user, 0), self.settings["started"]):

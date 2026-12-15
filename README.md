@@ -10,16 +10,17 @@ not provide.
 | Module | Runs on | As | What it does |
 | --- | --- | --- | --- |
 | `n2snassistant.server` | a compute node, inside the user's Jupyter server | the user | Starts `bwopencode2 --serve-headless`, proxies `/opencode/` to it with the server's password, and keeps the user's Entra ID tokens for the site's APIs in a helper process that writes short-lived access-token files for the sandbox to mount |
-| `n2snassistant.router` | the Hub host, as a Hub-managed service | a service account | Gives the OpenCode web UI its own host name: Hub OAuth sign-in with user-limited scopes, starts the user's named server, forwards HTTP, server-sent events and WebSockets through the Hub proxy with the user's own token, and relays the Entra sign-in to the user's server |
+| `n2snassistant.router` | the Hub host, as a Hub-managed service | a service account | Gives each user's OpenCode web UI a host name of their own: Hub OAuth sign-in with user-limited scopes, starts the user's named server, forwards HTTP, server-sent events and WebSockets through the Hub proxy with the user's own token, and relays the Entra sign-in to the user's server |
 
 ## Why
 
 - `opencode2 serve` cannot run under a path prefix (its page loads
   `/_assets/...` and builds API URLs from the page origin), so it cannot live
-  at `/user/<name>/<server>/...` like other proxied apps. The router gives it a
-  host name of its own and maps every request to the user's server. The
-  router's own pages, OAuth callbacks and cookies are on a second host name,
-  which OpenCode never shares (see "Two host names").
+  at `/user/<name>/<server>/...` like other proxied apps. The router gives each
+  user's web UI a host name of their own and maps every request to the user's
+  server. The
+  router's own pages, OAuth callbacks and cookies are on another host name,
+  which OpenCode never shares (see "Host names").
 - jupyter-server-proxy connects to `localhost` only; the sandbox publishes on
   a per-user loopback address (`127.H1.H2.1`, a function of the uid). The
   extension's handler connects there and adds the server's password, which the
@@ -34,10 +35,10 @@ not provide.
 ## Request path
 
 ```text
-browser -> load balancer (assistant-ui.example.org:443, the web UI;
+browser -> load balancer (<label>.assistant-ui.example.org:443, a user's web UI;
                           assistant.example.org:443, the router's pages)
         -> router (Hub host; Hub OAuth on assistant.example.org,
-                   a session from a one-time ticket on assistant-ui.example.org)
+                   a session from a one-time ticket on the user's web UI host)
         -> Hub proxy  /user/<name>/<server>/opencode/<path>   (user's Hub token)
         -> user's Jupyter server on a compute node
              -> n2snassistant.server (adds Basic auth)
@@ -51,7 +52,7 @@ starting the server, tokens).
 %%{init: {"flowchart": {"wrappingWidth": 400, "htmlLabels": true}}}%%
 flowchart TB
   user(["User's browser"])
-  lb["Load balancer<br/>assistant-ui.example.org:443 (web UI)<br/>assistant.example.org:443 (router pages)"]
+  lb["Load balancer<br/>*.assistant-ui.example.org:443 (web UI, one host per user)<br/>assistant.example.org:443 (router pages)"]
 
   subgraph HUB["Hub host"]
     router["<b>n2snassistant.router</b><br/>Hub-managed service<br/>Hub OAuth, user-limited scopes"]
@@ -150,8 +151,10 @@ sequenceDiagram
   S-->>R: ok
   R-->>U: redirect to the page the user asked for
 
-  Note over U,O: 4. OpenCode
-  U->>R: GET /
+  Note over U,O: 4. OpenCode, on the user's own web UI host name
+  U->>R: Open: a one-time ticket for <label>.<ui host> (see "Host names")
+  U->>R: GET <label>.<ui host>/ with the session cookie (a random id)
+  R->>R: session id -> user and Hub token (kept by the router)
   R->>S: GET /assistant/status (once per server, then cached 10 min)
   S-->>R: signed_in: true
   R->>S: /user/<name>/<server>/opencode/ + user's Hub token
@@ -226,46 +229,64 @@ sequenceDiagram
   signs the user in again. Stop on the Server page ends the server, its
   tokens and its connections.
 
-## Two host names
+## Host names
 
-The router answers two host names, on one port:
+The router answers these host names, on one port:
 
 - **The router's** (`--public-url`, for example `assistant.example.org`): the
   landing, Server and Connections pages, every `/_assistant/` route and OAuth
   callback, the Hub sign-in and the router's `__Host-` cookies. Nothing here
   is ever OpenCode's: a page load of any other path (an old link into the web
   UI) goes to Open, and anything else is a 404.
-- **The web UI's** (`--ui-url`, for example `assistant-ui.example.org`): only
-  OpenCode, the icons, `/sw.js`, `/_assistant/health` (the balancers check each
-  name with its own Host header), a sandboxed 404 for the rest of
-  `/_assistant/*`, and `/_assistant/enter`. A request is the user's only with
-  this host's own session cookie (`__Host-assistant-ui`, HttpOnly, signed, with
-  the user's Hub token), the token still valid for the assistant, and the user
-  not signed out of the assistant since (nor before the router last started: a
-  restart sends every web UI session back through Open). A page load without
-  one, or with the server stopped or the Assistant sign-in due, goes back to
-  Open on the router's host name.
+- **The web UI's**, one per user: `<label>.<ui host>` below `--ui-url` (for
+  example `<label>.assistant-ui.example.org`). The label is 20 characters of an
+  HMAC of the user name keyed with the router's cookie secret, so it stays the
+  same for the user (what the browser keeps for OpenCode, its settings among
+  it, stays too), no two users share an origin, and the host name neither
+  names the user nor can be worked out by anyone but the router. A new cookie
+  secret gives every user a new host name, and OpenCode's settings start again
+  once: keep it in `--cookie-secret-file`. Here are only OpenCode, the icons,
+  `/sw.js`, `/_assistant/health` (the balancers check each name with its own
+  Host header), a sandboxed 404 for the rest of `/_assistant/*`, and
+  `/_assistant/enter`. A request is the user's only on their own host name,
+  with its session cookie (`__Host-assistant-ui`, HttpOnly, signed). The cookie
+  holds a random id; the router keeps the session (the user, their Hub token
+  and when it began) in memory, at most 16 per user for a day. The token must
+  still be valid for the assistant, and the user not signed out of the
+  assistant since (nor before the router last started: a restart sends every
+  web UI session back through Open). A page load without one, or with the
+  server stopped or the Assistant sign-in due, goes back to Open on the
+  router's host name. On `--ui-url`'s own host name there is no web UI: a page
+  load goes to Open, which sends the browser on to the user's own, and drops
+  the cookies and storage earlier versions left there. Any other name below
+  it is a 404.
 
-**Open the assistant** starts on the web UI's host name:
-`<ui url>/_assistant/enter?next=PATH` sets a nonce in a short-lived HttpOnly
-cookie there and sends the browser to `/_assistant/open?next=PATH&bind=HASH`
-on the router's host name, with the nonce's SHA-256. Open (which, without a
-`bind`, sends the browser to that first step) makes sure the server runs and
+**Open the assistant** starts on the user's web UI host name:
+`<user's ui url>/_assistant/enter?next=PATH` sets a nonce in a short-lived
+HttpOnly cookie there and sends the browser to
+`/_assistant/open?next=PATH&bind=HASH&at=LABEL` on the router's host name, with
+the nonce's SHA-256. Open (which, without a `bind` or from another user's host
+name, sends the browser to that first step) makes sure the server runs and
 the Assistant sign-in is done, then mints a one-time ticket (60 s, kept in the
 router's memory, with the hash) and redirects to
-`<ui url>/_assistant/enter?ticket=...`. That turns it into the session cookie
-only in the browser holding the matching nonce, then redirects on to `PATH`;
+`<user's ui url>/_assistant/enter?ticket=...`. That turns it into a session
+only on that host name and in the browser holding the matching nonce, then
+redirects on to `PATH`;
 so nobody can mint a ticket for their own session and hand it to someone
-else's browser. On the web UI's host name only a page load may come from
+else's browser. On a web UI host name only a page load may come from
 another site; any other request must be same-origin.
 
-Script on the web UI's host name therefore cannot press the router's buttons,
+Script on a web UI host name therefore cannot press the router's buttons,
 read a callback window or plant the router's cookies: all of that is on another
-origin, which also refuses same-site requests. Sign out on the router's host
-name ends the web UI session too.
+origin, which also refuses same-site requests; nor can it reach another
+user's web UI, which is on an origin of its own. Sign out on the router's host
+name ends the user's web UI sessions too.
 
-The deployment needs a DNS name and a certificate for both host names (the
-router serves both on its port), and the load balancer front end for both.
+The deployment needs DNS names and certificates for the router's host name,
+`--ui-url`'s and every name below it (a wildcard, `*.assistant-ui.example.org`;
+the router serves all of them on its port), and the load balancer front end
+for them, which must pass the browser's `Host` on unchanged. The router's host
+name must not be a name below `--ui-url`'s (those are the web UI's, or a 404).
 OAuth redirect URIs stay on the router's host name.
 
 ## Icons
@@ -298,8 +319,8 @@ who also use notebooks. It never starts a server. **Sign in** is `/_assistant/si
 the Hub sign-in and the Assistant sign-in, as for any page load, then the
 landing page, so a profile can be chosen before OpenCode starts (the sandbox
 starts at the first request to the web UI). **Open the assistant** is
-`/_assistant/open`: the same, then the web UI on its own host name (see "Two
-host names").
+`/_assistant/open`: the same, then the web UI on the user's own host name (see
+"Host names").
 
 Only the user's own same-origin form POST starts a stopped server: a page load
 (a link from elsewhere, a bookmark, the return from the Hub sign-in) finds the
@@ -335,11 +356,11 @@ without the buttons, so pages cannot fill the router's memory. Nothing else is
 changed. OpenCode's Content-Security-Policy allows inline styles but no outside
 script, so they are plain links.
 
-Nothing from the web UI is kept by the browser: every proxied reply goes out
-with `Cache-Control: no-store` in place of the caching headers OpenCode sent
-(`Cache-Control`, `Expires`, `Age`, `ETag`, `Last-Modified`, `Pragma`), a
-permanent redirect (`301`, `308`) as the matching temporary one, and the
-browser's conditional headers (`If-None-Match`, `If-Modified-Since`,
+Nothing from the web UI is kept in the browser's cache: every proxied reply
+goes out with `Cache-Control: no-store` in place of the caching headers
+OpenCode sent (`Cache-Control`, `Expires`, `Age`, `ETag`, `Last-Modified`,
+`Pragma`), a permanent redirect (`301`, `308`) as the matching temporary
+one, and the browser's conditional headers (`If-None-Match`, `If-Modified-Since`,
 `If-Range`) are not passed on (with `If-Range`, neither is its `Range`, so the
 whole reply comes back); a `304` from OpenCode is answered `502`. The one
 exception is a whole (`200`) reply to a `GET` below `/_assets/`, the web UI's
@@ -353,8 +374,9 @@ script, which the router refuses and a cached copy would not reach. A page
 load after the first then needs few of its hundred or so files. The hand-off
 that starts a web UI session (`/_assistant/enter`) also sends
 `Clear-Site-Data: "cache"`, so a session starts with nothing the browser kept
-for the host name, assets included. A reply is therefore always the one
-OpenCode sends now, for the session that asked.
+in its cache for the host name, assets included (OpenCode's settings, in the
+browser's storage for the user's host name, stay). A reply is therefore always
+the one OpenCode sends now, for the session that asked.
 
 The router reads a reply from OpenCode only as fast as the browser takes it
 (a large download to a slow browser waits in OpenCode, not in the router), and
@@ -369,14 +391,15 @@ user's WebSockets together at most 32 MiB and everyone's 256 MiB
 again later). The router pings each browser WebSocket every 30 seconds and
 closes one that has not answered within 30. One user may have 256 requests, 512
 asset requests (a `GET` below `/_assets/`, which are also ended after 60
-seconds, `ASSETS_PER_USER`, `ASSET_TIMEOUT`) and 64 WebSockets open on the web
-UI's host name at once (`REQUESTS_PER_USER`, `WEBSOCKETS_PER_USER` in
+seconds, `ASSETS_PER_USER`, `ASSET_TIMEOUT`) and 64 WebSockets open on their
+web UI host name at once (`REQUESTS_PER_USER`, `WEBSOCKETS_PER_USER` in
 `router/handlers.py`), each counted apart; one more is refused with `429`. A
 page load asks for about a hundred files at once, so the limits must stay well
 above that. A request counts until its reply from OpenCode is over, even when
 the browser has gone. A request body may be 16 MiB (`--max-body-mb`) and must arrive
 within 120 seconds. One user may have 8
-hand-offs under way (`TICKETS_PER_USER`).
+hand-offs under way (`TICKETS_PER_USER`) and 16 web UI sessions
+(`SESSIONS_PER_USER`, one per browser; the oldest goes first).
 
 Every page the router writes (the landing page, connections, sign-in messages,
 errors, the waiting page) goes through one HTML template with three markers,
