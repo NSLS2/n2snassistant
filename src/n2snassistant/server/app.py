@@ -237,7 +237,9 @@ class AssistantServerExtension(ExtensionApp):
                 "user_domains are required when client_id is set"
             )
         self.creds_dir = self._expand(self.creds_dir) if self.creds_dir else ""
-        self.site_cwd = self._expand(self.opencode_cwd)
+        # Resolved once, here (a symlink the site set up is followed now): the
+        # launch module refuses the directory if it is no longer this path.
+        self.site_cwd = os.path.realpath(self._expand(self.opencode_cwd))
         profile, self.cwd_note = start_profile(self.site_cwd)
         if profile:
             self.opencode_cwd, self.opencode_profile = profile.path, profile.name

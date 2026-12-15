@@ -97,6 +97,14 @@ def _check_dir(wanted: object) -> tuple[str, str]:
         return "", f"{wanted} is not a directory inside your home"
     if any(part.startswith(".") for part in resolved.relative_to(home).parts):
         return "", f"{wanted} is inside a dot-directory"
+    # The launcher reads the profile's dir again itself: a dir reached through
+    # a symlink could point elsewhere by then (the sandbox may write its parent).
+    logical = Path(os.path.normpath(expanded))
+    home_as_given = Path(os.path.normpath(os.path.expanduser("~")))
+    if logical.is_relative_to(home_as_given):
+        logical = home / logical.relative_to(home_as_given)
+    if logical != resolved:
+        return "", f"{wanted} is reached through a symlink; give its real path"
     return str(resolved), ""
 
 

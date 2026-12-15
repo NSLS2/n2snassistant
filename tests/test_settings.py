@@ -156,6 +156,15 @@ def test_a_symlink_into_a_dot_directory_or_out_of_home_is_refused(home, tmp_path
     ]
 
 
+def test_a_dir_reached_through_a_symlink_is_refused(home):
+    (home / "Projects" / "real").mkdir(parents=True)
+    os.symlink(home / "Projects" / "real", home / "alias")
+    write(home, {"dirs": ["~/alias", "~/Projects/real"]})
+    profiles = read_profiles(SITE)[0]
+    assert profiles[0].refused == "~/alias is reached through a symlink; give its real path"
+    assert profiles[1].refused == ""
+
+
 def test_shown_abbreviates_the_home(home):
     assert shown(str(home / "Projects")) == "~/Projects"
     assert shown("/opt/tools") == "/opt/tools"

@@ -205,16 +205,14 @@ def test_a_profile_directory_replaced_by_a_symlink_is_refused(tmp_path):
     other.mkdir()
     cmd = ["true"]
     with mock.patch("os.execvp") as execvp:
-        launch.main(["--resolved", str(real), *cmd])
-        assert execvp.called
-        execvp.reset_mock()
-        real.rmdir()
-        real.symlink_to(other)
-        assert launch.main(["--resolved", str(real), *cmd]) == 1
-        assert not execvp.called
-        # The site's own directory (no --resolved) may be a symlink.
         launch.main([str(real), *cmd])
         assert execvp.called
+        execvp.reset_mock()
+        # The site's default is checked the same way as a profile's directory.
+        real.rmdir()
+        real.symlink_to(other)
+        assert launch.main([str(real), *cmd]) == 1
+        assert not execvp.called
 
 
 def test_a_token_in_the_url_does_not_reach_opencode():

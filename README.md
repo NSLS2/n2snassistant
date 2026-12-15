@@ -442,14 +442,16 @@ browser, and not from other nodes); a `host_port` port is the node's
 extension only checks that each is a list of strings or numbers and shows them;
 a port the launcher refuses stops the sandbox from starting.
 
-Here, `dir` must be an existing directory inside the user's home (symlinks
-resolved), not the home itself and not inside a dot-directory (`~/.ssh`,
-`~/.config`, ...), and every `ro` and `rw` path must exist. A profile without
-`dir` starts in the site's `opencode_cwd` (`~/assistant`). A refused profile
-stays on the landing page with its reason. A path the launcher refuses (one on
-its blocked list) is not checked here: the sandbox then fails to start, and
-the launcher's log says why. The directory is resolved when the profile is
-chosen and checked again at every start: if it has since become a symlink
+Here, `dir` must be an existing directory inside the user's home, given by
+its real path (one reached through a symlink is refused: the launcher reads
+`dir` again itself, and the link could point elsewhere by then), not the home
+itself and not inside a dot-directory (`~/.ssh`, `~/.config`, ...), and every
+`ro` and `rw` path must exist. A profile without `dir` starts in the site's
+`opencode_cwd` (`~/assistant`), resolved once when the server starts. A
+refused profile stays on the landing page with its reason. A path the launcher
+refuses (one on its blocked list) is not checked here: the sandbox then fails
+to start, and the launcher's log says why. The directory, a profile's or the
+site's, is checked again at every start: if it has since become a symlink
 (code in the sandbox can replace a directory whose parent it may write), the
 start is refused until the profile is chosen again.
 

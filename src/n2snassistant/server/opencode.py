@@ -151,13 +151,10 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
         # launcher reads the profile itself, changes to its directory (the
         # same one) and mounts its extra paths.
         profile = self.assistant.opencode_profile
-        # A profile's own directory was resolved when it was checked.
-        resolved = self.assistant.opencode_cwd != self.assistant.site_cwd
         return [
             sys.executable,
             "-m",
             "n2snassistant.server.launch",
-            *(["--resolved"] if resolved else []),
             self.assistant.opencode_cwd,
             *self.assistant.launcher,
             "--serve-headless",
