@@ -133,9 +133,20 @@ class _Stream:
             value = response_header(name, value)
             if value is not None:
                 h.set_header(name, value)
-        h.set_header(
-            "Cache-Control", ASSET_CACHE if self.cache and self.status == 200 else "no-store"
-        )
+        if self.cache and self.status == 200:
+            h.set_header("Cache-Control", ASSET_CACHE)
+            # A copy is reused only by the session whose cookie fetched it: a
+            # fetch of an earlier session that ends after Enter cleared the cache
+            # cannot serve a new one.
+            vary = [v.strip() for line in self.headers.get_list("Vary") for v in line.split(",")]
+            vary = [v for v in vary if v]
+            if "*" in vary:
+                vary = ["*"]
+            elif not any(v.lower() == "cookie" for v in vary):
+                vary.append("Cookie")
+            h.set_header("Vary", ", ".join(vary))
+        else:
+            h.set_header("Cache-Control", "no-store")
 
     def body_cb(self, chunk: bytes):
         if not getattr(self, "_headers_sent", False):
@@ -167,6 +178,10 @@ class _Stream:
         except iostream.StreamClosedError:
             self.gone = True
             raise httputil.HTTPInputError("the browser closed the connection") from None
+
+    @property
+    def sent(self) -> bool:
+        return getattr(self, "_headers_sent", False)
 
     @property
     def user(self) -> str:
@@ -206,6 +221,13 @@ def _forward_headers(request: httputil.HTTPServerRequest, token: str):
     headers["X-Forwarded-Proto"] = request.protocol
     headers["X-Forwarded-Host"] = request.host
     return headers
+
+
+def abort(handler: web.RequestHandler) -> None:
+    """The reply is cut short (the backend failed after the status line went
+    out): the connection is closed, not finished, so the browser sees a reply
+    that is incomplete and does not keep it."""
+    handler.request.connection.close()
 
 
 async def proxy_http(
@@ -250,18 +272,22 @@ async def proxy_http(
         if stream.gone:
             # The browser left and the request to the backend was ended on purpose.
             return
+        if stream.sent:
+            return abort(handler)
         # 599: connection problems; a backend error status is not raised
         # (raise_error=False) and has already been relayed.
         if e.code == 599:
             raise web.HTTPError(502, f"upstream unreachable: {e}") from None
         raise
     except (OSError, httpclient.HTTPError) as e:
+        if stream.sent:
+            return abort(handler)
         raise web.HTTPError(502, f"upstream unreachable: {e}") from None
     finally:
         client.close()
         if not fetched and stream.held is not None:
             stream.release_held()
-    if not getattr(stream, "_headers_sent", False):
+    if not stream.sent:
         # Empty body: headers were never flushed by body_cb.
         stream.flush_headers()
     stream.finish_held()

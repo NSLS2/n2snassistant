@@ -299,6 +299,11 @@ def main() -> int:
         r.headers.get("Cache-Control") == "private, max-age=31536000, immutable",
         r.headers.get("Cache-Control"),
     )
+    check(
+        "... and reused only with the cookie that fetched it",
+        "cookie" in r.headers.get("Vary", "").lower(),
+        r.headers.get("Vary"),
+    )
     r = s.get(UI + "/api/info", headers=api)
     check("an API reply is not kept", r.headers.get("Cache-Control") == "no-store")
     # A page load asks for about a hundred files at once.

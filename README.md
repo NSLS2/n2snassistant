@@ -340,16 +340,21 @@ whole reply comes back); a `304` from OpenCode is answered `502`. The one
 exception is a whole (`200`) reply to a `GET` below `/_assets/`, the web UI's
 scripts and styles, whose names carry a hash of their content: the router sends
 `Cache-Control: private, max-age=31536000, immutable` itself for those
-(`ASSET_CACHE` in `router/proxy.py`), never what OpenCode sent, so a page load
-after the first needs few of its hundred or so files. The hand-off that starts
-a web UI session (`/_assistant/enter`) also sends `Clear-Site-Data: "cache"`,
-so a session starts with nothing the browser kept for the host name, assets
-included. A reply is therefore always the one OpenCode sends now, for the
-session that asked.
+(`ASSET_CACHE` in `router/proxy.py`), never what OpenCode sent, and adds
+`Vary: Cookie`, so a copy is reused only with the session cookie that fetched
+it and a fetch of an earlier session that ends after the hand-off cannot serve a
+new one. A page load after the first then needs few of its hundred or so
+files. The hand-off that starts a web UI session (`/_assistant/enter`) also
+sends `Clear-Site-Data: "cache"`, so a session starts with nothing the browser
+kept for the host name, assets included. A reply is therefore always the one
+OpenCode sends now, for the session that asked.
 
 The router reads a reply from OpenCode only as fast as the browser takes it
 (a large download to a slow browser waits in OpenCode, not in the router), and
 a browser that has gone ends the request to OpenCode at the next piece of data.
+When OpenCode fails after it has begun to answer (a timeout, a dropped
+connection), the router closes the browser's connection instead of finishing the
+reply, so a partial file is seen as incomplete and not kept.
 A WebSocket relays at most 16 MiB unsent in each direction (`PENDING_MAX`, also
 the largest message taken from OpenCode) before it is closed (`1009`), one
 user's WebSockets together at most 32 MiB and everyone's 256 MiB

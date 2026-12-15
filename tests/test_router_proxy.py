@@ -56,8 +56,10 @@ class FakeHandler:
         self.headers = {}
         self.delivered = delivered
         self.finished = False
+        self.closed = False
         self.status = None
         self.request = SimpleNamespace(
+            connection=SimpleNamespace(close=lambda: setattr(self, "closed", True)),
             method="GET",
             body=b"",
             headers=httputil.HTTPHeaders(),
@@ -171,6 +173,20 @@ async def test_an_asset_is_kept_by_the_browser_with_the_routers_own_header():
     assert "private" in proxy.ASSET_CACHE and "immutable" in proxy.ASSET_CACHE
     for name in ("Expires", "ETag"):
         assert name not in handler.headers
+
+
+@pytest.mark.parametrize(
+    ("upstream", "sent"),
+    [
+        ([], "Cookie"),
+        (["Vary: Accept-Encoding"], "Accept-Encoding, Cookie"),
+        (["Vary: Accept-Encoding", "Vary: Origin, cookie"], "Accept-Encoding, Origin, cookie"),
+        (["Vary: *"], "*"),
+    ],
+)
+async def test_an_asset_is_reused_only_with_the_cookie_that_fetched_it(upstream, sent):
+    handler = await asset_reply(200, True, upstream)
+    assert handler.headers["Vary"] == sent
 
 
 @pytest.mark.parametrize(
@@ -1129,3 +1145,42 @@ def test_the_router_remembers_a_sign_out_for_every_browser(signed_out, again, co
     )
     handler.get_secure_cookie = lambda name, max_age_days=None: cookie
     assert handler.signed_out_here() is asks
+
+
+async def serve_raw(reply: bytes):
+    """A backend that sends `reply` as it is and closes the connection."""
+
+    async def handle(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(reply)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    return server, f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
+
+
+async def test_an_asset_cut_short_is_not_finished_as_if_whole():
+    server, url = await serve_raw(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 100\r\n\r\nabcdefghij"
+    )
+    handler = FakeHandler()
+    try:
+        await proxy.proxy_http(handler, url, "t", cache=True)
+    finally:
+        server.close()
+    # The browser already has the 200 and the caching header; it must see the
+    # connection break, or the partial file would be kept for a year.
+    assert handler.headers["Cache-Control"] == proxy.ASSET_CACHE
+    assert handler.out == b"abcdefghij"
+    assert handler.closed and not handler.finished
+
+
+async def test_a_backend_that_is_not_there_is_answered_502():
+    sock, port = bind_unused_port()
+    sock.close()
+    handler = FakeHandler()
+    with pytest.raises(web.HTTPError) as e:
+        await proxy.proxy_http(handler, f"http://127.0.0.1:{port}/", "t")
+    assert e.value.status_code == 502
+    assert not handler.closed
