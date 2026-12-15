@@ -26,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     if os.getcwd() != directory:
         sys.stderr.write(
             f"{directory} is reached through a symlink (it is {os.getcwd()}); remove the "
-            "link, or give the real path in the profile\n"
+            "link, or give the real path (in the profile, or the site's opencode_cwd)\n"
         )
         return 1
     # The launcher needs none of the Jupyter server's own credentials

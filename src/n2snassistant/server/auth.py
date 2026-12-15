@@ -96,9 +96,12 @@ class AuthFinishHandler(_AssistantAPI):
 class AuthLogoutHandler(_AssistantAPI):
     @web.authenticated
     async def post(self):
-        reply = await self.holder_call("logout")
-        # Signed out: no sandbox until the next sign-in (ensure_process).
-        await stop_in(self.opencode_state)
+        # Signed out: no sandbox until the next sign-in (ensure_process), also
+        # when the holder cannot be reached.
+        try:
+            reply = await self.holder_call("logout")
+        finally:
+            await stop_in(self.opencode_state)
         self.finish(json.dumps(reply))
 
 

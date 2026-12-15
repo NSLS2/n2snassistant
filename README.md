@@ -221,7 +221,8 @@ sequenceDiagram
   requests (the router's): a browser with the Hub cookie would otherwise run
   OpenCode's pages on the Hub's host name, next to the user's Jupyter server.
 - Sign out ends the router's and the web UI's sessions and the server's
-  sign-in, and the router then asks for "Sign in again" (a button) before it
+  sign-in, and stops OpenCode (the sandbox starts again after the next
+  sign-in); the router then asks for "Sign in again" (a button) before it
   signs the user in again. Stop on the Server page ends the server, its
   tokens and its connections.
 

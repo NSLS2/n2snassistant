@@ -509,7 +509,8 @@ class Logout(Base):
         # check_xsrf_cookie limits to this origin.
         self.page(
             "Sign out",
-            "<p>Sign out of the assistant and disconnect GitHub, Slack and Microsoft 365?</p>"
+            "<p>Sign out of the assistant and disconnect GitHub, Slack and Microsoft 365? "
+            "OpenCode stops, and anything it is running.</p>"
             '<div class="actions"><form method="post" action="/_assistant/logout">'
             '<button class="button alt2">Sign out</button></form>'
             '<a class="button" href="/">Start page</a></div>',
@@ -570,9 +571,9 @@ class Logout(Base):
         hub_logout = self.conf.hub_url.rstrip("/") + "/hub/logout"
         self.page(
             "Signed out",
-            "<p>Signed out of the assistant. Your server keeps running; the "
-            "assistant asks before signing you in again. To end the server, its "
-            "tokens and connections, Stop it on the "
+            "<p>Signed out of the assistant, and OpenCode stopped. Your server keeps "
+            "running; the assistant asks before signing you in again. To end the "
+            "server, its tokens and connections, Stop it on the "
             "<a href='/_assistant/server'>Server page</a>.</p>"
             + failed
             + f'<p><a class="button" href="{hub_logout}">Sign out of JupyterHub too</a>'
