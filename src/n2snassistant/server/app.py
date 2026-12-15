@@ -44,7 +44,7 @@ from .auth import (
 from .holder import proxy_shown
 from .holder_client import TokenHolderClient
 from .opencode import OpenCodeProxyHandler
-from .settings import start_profile
+from .settings import real_home_path, start_profile
 
 
 class AssistantServerExtension(ExtensionApp):
@@ -196,7 +196,8 @@ class AssistantServerExtension(ExtensionApp):
     opencode_port_range = Unicode(
         "24800-24899",
         help="Ports to choose from (LO-HI) on the user's publish address. Keep it apart "
-        "from the launcher's own --serve range and below the kernel's ephemeral range.",
+        "from the launcher's own --serve range and below the kernel's ephemeral range. "
+        "When every one is taken, the kernel picks a port.",
     ).tag(config=True)
     unverified_listener = Bool(
         False,
@@ -229,6 +230,10 @@ class AssistantServerExtension(ExtensionApp):
         )
 
     def initialize_settings(self):
+        if self.require_signin and not self.client_id:
+            raise ValueError(
+                "AssistantServerExtension: require_signin needs client_id (the sign-in)"
+            )
         if self.client_id and not (
             self.authority and self.creds_dir and self.redirect_uri and self.user_domains
         ):
@@ -237,7 +242,10 @@ class AssistantServerExtension(ExtensionApp):
                 "user_domains are required when client_id is set"
             )
         self.creds_dir = self._expand(self.creds_dir) if self.creds_dir else ""
-        self.site_cwd = self._expand(self.opencode_cwd)
+        # Not resolved below the home: the launch module refuses to start in
+        # it while it is reached through a symlink (one could have been put
+        # there by an earlier sandbox that can write its parent).
+        self.site_cwd = str(real_home_path(self._expand(self.opencode_cwd)))
         profile, self.cwd_note = start_profile(self.site_cwd)
         if profile:
             self.opencode_cwd, self.opencode_profile = profile.path, profile.name

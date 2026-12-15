@@ -9,6 +9,11 @@ cd "$(dirname "$0")/.."
 
 # Default only when unset: an empty value means "use the real 127.H1.H2.1".
 export N2SNASSISTANT_PUBLISH_ADDRESS="${N2SNASSISTANT_PUBLISH_ADDRESS-127.0.0.1}"
+# The test Hub's one password, new for every run: another account on this
+# machine can reach its loopback port, and every user it signs in gets a real
+# Jupyter server running as you.
+E2E_HUB_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+export E2E_HUB_PASSWORD
 run=dev/.run/e2e
 
 # Pieces of an earlier run (a Hub stopped with Ctrl-C leaves its proxy behind).
@@ -54,7 +59,8 @@ if [[ $rc -ne 0 ]]; then
     tail -60 "$run/hub.log"
 fi
 if [[ "${KEEP:-}" == 1 ]]; then
-    echo "Harness left running: http://127.0.0.1:8700 (user jdoe, any password). Ctrl-C to stop."
+    (umask 077 && printf '%s\n' "$E2E_HUB_PASSWORD" > "$run/hub-password")
+    echo "Harness left running: http://127.0.0.1:8700 (user jdoe, password in $run/hub-password). Ctrl-C to stop."
     wait "$hub"
 fi
 exit $rc

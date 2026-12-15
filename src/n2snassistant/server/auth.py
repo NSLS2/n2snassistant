@@ -28,7 +28,7 @@ from jupyter_server.base.handlers import APIHandler
 from tornado import web
 
 from .holder_client import HolderError
-from .opencode import restart_in
+from .opencode import restart_in, stop_in
 from .settings import DEFAULT, Profile, read_profiles, remember, shown, usable
 
 
@@ -96,7 +96,14 @@ class AuthFinishHandler(_AssistantAPI):
 class AuthLogoutHandler(_AssistantAPI):
     @web.authenticated
     async def post(self):
-        reply = await self.holder_call("logout")
+        # Signed out: no sandbox until the next sign-in (ensure_process), also
+        # when the holder cannot be reached or there is none.
+        reply = {"ok": True}
+        try:
+            if self.holder is not None:
+                reply = await self.holder_call("logout")
+        finally:
+            await stop_in(self.opencode_state)
         self.finish(json.dumps(reply))
 
 

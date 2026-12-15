@@ -23,6 +23,9 @@ c.JupyterHub.cleanup_servers = True
 
 c.JupyterHub.authenticator_class = "dummy"
 c.Authenticator.allow_all = True
+# A password of its own for every run (dev/run_e2e.sh): any user name signs in
+# with it, nobody without it.
+c.DummyAuthenticator.password = os.environ["E2E_HUB_PASSWORD"]
 
 c.JupyterHub.spawner_class = "simple"
 c.SimpleLocalProcessSpawner.home_dir_template = os.path.join(run, "home", "{username}")

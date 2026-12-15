@@ -182,21 +182,31 @@ def logout_handler(signin, connections):
         _cookie=lambda name: (name, False),
         end_open_requests=lambda: None,
         set_secure_cookie=lambda *a, **k: None,
-        page=lambda title, body, code=200: shown.update(title=title),
+        page=lambda title, body, code=200: shown.update(title=title, body=body),
     )
     return handler, calls, shown
 
 
 @pytest.mark.parametrize(
-    ("signin", "connections", "signed_out"),
-    [(True, {}, True), (False, {"github": object()}, True), (False, {}, False)],
+    ("signin", "connections"),
+    [(True, {}), (False, {"github": object()}), (False, {})],
 )
-async def test_logout_reaches_the_server_when_there_is_a_sign_in_or_a_connection(
-    signin, connections, signed_out
-):
+async def test_logout_always_reaches_the_server_which_stops_opencode(signin, connections):
     handler, calls, shown = logout_handler(signin, connections)
     await Logout.post(handler)
-    assert calls == ([("jdoe", "/assistant/auth/logout", "POST")] if signed_out else [])
+    assert calls == [("jdoe", "/assistant/auth/logout", "POST")]
     assert shown["title"] == "Signed out" and handler.settings["signin_cache"] == {}
     # The web UI's session on its own host name ends too.
     assert "jdoe" in handler.settings["signed_out"]
+
+
+async def test_logout_does_not_claim_opencode_stopped_when_the_server_call_failed():
+    handler, calls, shown = logout_handler(True, {})
+
+    async def unreachable(*a, **k):
+        raise HubError(503, "server not running")
+
+    handler.hub.server_api = unreachable
+    await Logout.post(handler)
+    assert "OpenCode stopped" not in shown["body"]
+    assert "OpenCode, its tokens" in shown["body"]

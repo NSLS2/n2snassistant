@@ -156,6 +156,15 @@ def test_a_symlink_into_a_dot_directory_or_out_of_home_is_refused(home, tmp_path
     ]
 
 
+def test_a_dir_reached_through_a_symlink_is_refused(home):
+    (home / "Projects" / "real").mkdir(parents=True)
+    os.symlink(home / "Projects" / "real", home / "alias")
+    write(home, {"dirs": ["~/alias", "~/Projects/real"]})
+    profiles = read_profiles(SITE)[0]
+    assert profiles[0].refused == "~/alias is reached through a symlink; give its real path"
+    assert profiles[1].refused == ""
+
+
 def test_shown_abbreviates_the_home(home):
     assert shown(str(home / "Projects")) == "~/Projects"
     assert shown("/opt/tools") == "/opt/tools"
@@ -195,3 +204,24 @@ def test_xdg_state_home_is_honoured_and_a_broken_state_file_is_ignored(home, mon
     (home / "st" / "n2snassistant.json").write_text("{not json")
     assert remembered() == ""
     assert settings.state_file() == home / "st" / "n2snassistant.json"
+
+
+def test_only_the_home_itself_is_resolved(home, tmp_path_factory, monkeypatch):
+    from n2snassistant.server.settings import real_home_path
+
+    (home / "real").mkdir()
+    os.symlink(home / "real", home / "alias")
+    assert real_home_path("~/alias") == home.resolve() / "alias"
+    assert real_home_path("~/real/../alias") == home.resolve() / "alias"
+    linked = tmp_path_factory.mktemp("links") / "home"
+    os.symlink(home, linked)
+    monkeypatch.setenv("HOME", str(linked) + "/")
+    assert real_home_path("~/real") == home.resolve() / "real"
+
+
+def test_a_dir_with_dot_dot_is_refused(home):
+    (home / "Projects" / "real").mkdir(parents=True)
+    write(home, {"dirs": ["~/Projects/real/../real"]})
+    assert read_profiles(SITE)[0][0].refused == (
+        "~/Projects/real/../real has a .. in it; give the directory's real path"
+    )

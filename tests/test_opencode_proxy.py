@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import socket
@@ -204,16 +205,14 @@ def test_a_profile_directory_replaced_by_a_symlink_is_refused(tmp_path):
     other.mkdir()
     cmd = ["true"]
     with mock.patch("os.execvp") as execvp:
-        launch.main(["--resolved", str(real), *cmd])
-        assert execvp.called
-        execvp.reset_mock()
-        real.rmdir()
-        real.symlink_to(other)
-        assert launch.main(["--resolved", str(real), *cmd]) == 1
-        assert not execvp.called
-        # The site's own directory (no --resolved) may be a symlink.
         launch.main([str(real), *cmd])
         assert execvp.called
+        execvp.reset_mock()
+        # The site's default is checked the same way as a profile's directory.
+        real.rmdir()
+        real.symlink_to(other)
+        assert launch.main([str(real), *cmd]) == 1
+        assert not execvp.called
 
 
 def test_a_token_in_the_url_does_not_reach_opencode():
@@ -275,3 +274,110 @@ def test_the_launcher_gets_none_of_the_jupyter_servers_credentials(tmp_path, mon
         launch.main([str(tmp_path), "true"])
     assert "JUPYTERHUB_API_TOKEN" not in seen and "JPY_API_TOKEN" not in seen
     assert seen["BWOPENCODE2_SERVE_PASSWORD"] == "kept"
+
+
+@pytest.mark.parametrize(
+    ("required", "signed_in", "starts"),
+    [(True, False, False), (True, True, True), (False, False, True)],
+)
+async def test_the_sandbox_starts_only_after_a_required_sign_in(
+    monkeypatch, required, signed_in, starts
+):
+    started = []
+
+    async def parent(self):
+        started.append(True)
+
+    async def status(op, **fields):
+        return {"signed_in": signed_in}
+
+    monkeypatch.setattr(opencode.SuperviseAndProxyHandler, "ensure_process", parent)
+    handler = object.__new__(OpenCodeProxyHandler)
+    handler.state = {"proc_lock": asyncio.Lock()}
+    handler.assistant = SimpleNamespace(
+        holder=SimpleNamespace(call=status), require_signin=required, opencode_port=24800
+    )
+    if starts:
+        await OpenCodeProxyHandler.ensure_process(handler)
+    else:
+        with pytest.raises(HTTPError) as e:
+            await OpenCodeProxyHandler.ensure_process(handler)
+        assert e.value.status_code == 403
+    assert started == ([True] if starts else [])
+
+
+def test_a_range_taken_by_others_still_gives_a_port():
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        held = taken.getsockname()[1]
+        port = opencode.free_port("127.0.0.1", f"{held}-{held}")
+        assert port != held
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", port))
+
+
+async def test_a_restart_after_a_clean_exit_is_checked_too(monkeypatch):
+    started = []
+
+    async def parent(self):
+        started.append(True)
+
+    async def status(op, **fields):
+        return {"signed_in": False}
+
+    monkeypatch.setattr(opencode.SuperviseAndProxyHandler, "ensure_process", parent)
+    handler = object.__new__(OpenCodeProxyHandler)
+    dead = SimpleNamespace(running=False, returncode=0)
+    handler.state = {"proc_lock": asyncio.Lock(), "proc": dead, "password": "p"}
+    handler.assistant = SimpleNamespace(
+        holder=SimpleNamespace(call=status), require_signin=True, opencode_port=24800
+    )
+    with pytest.raises(HTTPError) as e:
+        await OpenCodeProxyHandler.ensure_process(handler)
+    assert e.value.status_code == 403 and started == []
+
+
+async def test_stop_in_ends_the_sandbox():
+    killed = []
+
+    async def kill():
+        killed.append(True)
+
+    state = {"proc": SimpleNamespace(kill=kill)}
+    await opencode.stop_in(state)
+    assert killed == [True] and "proc" not in state
+
+
+async def test_no_start_without_the_check_since_the_last_stop():
+    handler = object.__new__(OpenCodeProxyHandler)
+    handler.state = {"may_start": True}
+    await opencode.stop_in(handler.state)
+    with pytest.raises(HTTPError) as e:
+        OpenCodeProxyHandler.get_cmd(handler)
+    assert e.value.status_code == 503
+
+
+async def test_a_dead_handle_is_killed_before_it_is_dropped(monkeypatch):
+    killed = []
+
+    async def parent(self):
+        pass
+
+    async def kill():
+        killed.append(True)
+
+    async def status(op, **fields):
+        return {"signed_in": True}
+
+    monkeypatch.setattr(opencode.SuperviseAndProxyHandler, "ensure_process", parent)
+    handler = object.__new__(OpenCodeProxyHandler)
+    dead = SimpleNamespace(running=False, returncode=1, kill=kill)
+    handler.state = {"proc_lock": asyncio.Lock(), "proc": dead, "password": "p"}
+    handler.assistant = SimpleNamespace(
+        holder=SimpleNamespace(call=status), require_signin=True, opencode_port=24800
+    )
+    quiet = SimpleNamespace(warning=lambda *a: None)
+    monkeypatch.setattr(OpenCodeProxyHandler, "log", property(lambda self: quiet))
+    await OpenCodeProxyHandler.ensure_process(handler)
+    assert killed == [True] and "proc" not in handler.state and handler.state["may_start"]

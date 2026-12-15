@@ -167,7 +167,11 @@ sequenceDiagram
   session from the Hub login lasts; one prompt otherwise). The router asks
   the server again for every new server start, so a new batch job always
   gets a fresh sign-in; the refresh token lives only in that job's holder
-  process and is gone with it.
+  process and is gone with it. Where the sign-in is required
+  (`require_signin`, on with `client_id`), the server starts the sandbox only
+  once the holder is signed in: any request before that, a page load or not,
+  is refused (403), so a web UI session from an earlier job cannot reach the
+  new job's sandbox ahead of its sign-in.
 - The Entra account must be the Hub user's: the id token's
   `preferred_username` (`verify_claim`) must be `<Hub user name>@<domain>`,
   with the domain one of `AssistantServerExtension.user_domains`, compared
@@ -217,7 +221,8 @@ sequenceDiagram
   requests (the router's): a browser with the Hub cookie would otherwise run
   OpenCode's pages on the Hub's host name, next to the user's Jupyter server.
 - Sign out ends the router's and the web UI's sessions and the server's
-  sign-in, and the router then asks for "Sign in again" (a button) before it
+  sign-in, and stops OpenCode (the sandbox starts again after the next
+  sign-in); the router then asks for "Sign in again" (a button) before it
   signs the user in again. Stop on the Server page ends the server, its
   tokens and its connections.
 
@@ -438,16 +443,20 @@ browser, and not from other nodes); a `host_port` port is the node's
 extension only checks that each is a list of strings or numbers and shows them;
 a port the launcher refuses stops the sandbox from starting.
 
-Here, `dir` must be an existing directory inside the user's home (symlinks
-resolved), not the home itself and not inside a dot-directory (`~/.ssh`,
-`~/.config`, ...), and every `ro` and `rw` path must exist. A profile without
-`dir` starts in the site's `opencode_cwd` (`~/assistant`). A refused profile
-stays on the landing page with its reason. A path the launcher refuses (one on
-its blocked list) is not checked here: the sandbox then fails to start, and
-the launcher's log says why. The directory is resolved when the profile is
-chosen and checked again at every start: if it has since become a symlink
+Here, `dir` must be an existing directory inside the user's home, given by
+its real path (one reached through a symlink, or with a `..` in it, is
+refused: the launcher reads `dir` again itself, and a link could point
+elsewhere by then), not the home
+itself and not inside a dot-directory (`~/.ssh`, `~/.config`, ...), and every
+`ro` and `rw` path must exist. A profile without `dir` starts in the site's
+`opencode_cwd` (`~/assistant`). A
+refused profile stays on the landing page with its reason. A path the launcher
+refuses (one on its blocked list) is not checked here: the sandbox then fails
+to start, and the launcher's log says why. The directory, a profile's or the
+site's, is checked again at every start: if it is reached through a symlink
 (code in the sandbox can replace a directory whose parent it may write), the
-start is refused until the profile is chosen again.
+start is refused until the link is removed or the profile names the real path.
+Only the home itself may be reached through a link.
 
 The older form, `{"dirs": ["~/myproject1", "~/myproject2"]}` (or `{"cwd": "..."}`
 for one directory), gives one profile per directory, named after its last part
@@ -571,11 +580,14 @@ organization whose tokens are accepted) on the router and
 `AssistantServerExtension.slack_client_id` and `slack_org_id` on the server. The
 router refuses, and revokes, a token for a single workspace or for another
 organization (`wrong_organization`: the page says to choose "An organization"),
-and one that does not expire. Slack takes the code exchange without the app's client
-secret (PKCE), but refuses a refresh without it for this web redirect (checked on
-2026-12-05: `client_secret_needed`), so the router needs
-`N2SNASSISTANT_SLACK_CLIENT_SECRET`. Without it connecting works, and Renew now
-and every later refresh fail with `client_secret_needed`, which the page names.
+and one that does not expire; it checks the same on every refresh (`auth.test`
+with the new token, tried once more after a brief failure) and revokes a new
+token that fails; one it could not check is not kept either. Slack takes the code
+exchange without the app's client secret (PKCE), but refuses a refresh without
+it for this web redirect (checked on 2026-12-05: `client_secret_needed`), so
+the router needs `N2SNASSISTANT_SLACK_CLIENT_SECRET`. Without it connecting
+works, and Renew now and every later refresh fail with `client_secret_needed`,
+which the page names.
 The secret stays on the router, as GitHub's does.
 
 **Microsoft 365.** Mail and calendar, read only. It needs no secret, so the

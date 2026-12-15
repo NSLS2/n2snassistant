@@ -63,7 +63,9 @@ def free_port(address: str, port_range: str) -> int:
     """A port of `port_range` (LO-HI) that is free on `address` right now; the
     launcher checks again and refuses to start if it has been taken in between.
     The range stays below the kernel's ephemeral range, as bwopencode2's own
-    does, so an outgoing connection never takes the port."""
+    does, so an outgoing connection never takes the port. When every port of
+    the range is taken (other users on the node may listen there too), the
+    kernel picks one; the listener check still guards the password."""
     lo, hi = (int(x) for x in port_range.split("-", 1))
     ports = list(range(lo, hi + 1))
     random.shuffle(ports)
@@ -77,7 +79,12 @@ def free_port(address: str, port_range: str) -> int:
             continue
         finally:
             s.close()
-    raise web.HTTPError(503, f"no free port in {port_range} on {address}")
+    with socket.socket() as s:
+        try:
+            s.bind((address, 0))
+        except OSError as e:
+            raise web.HTTPError(503, f"no free port on {address}: {e}") from None
+        return s.getsockname()[1]
 
 
 def listener_uids(address: str, port: int) -> set[int] | None:
@@ -100,18 +107,29 @@ def listener_uids(address: str, port: int) -> set[int] | None:
     return uids
 
 
+async def stop_in(state: dict) -> None:
+    """Stop the sandbox (if there is one): the next request starts a new one,
+    after the checks of ensure_process."""
+    async with state.setdefault("proc_lock", asyncio.Lock()):
+        state.pop("may_start", None)
+        proc = state.pop("proc", None)
+        if proc is not None and hasattr(proc, "kill"):
+            await proc.kill()
+
+
 async def restart_in(state: dict, config, profile) -> None:
     """Stop the sandbox (if there is one) and make the next request start a new
     one, with a new password and port, with `profile`."""
     async with state.setdefault("proc_lock", asyncio.Lock()):
         config.opencode_cwd, config.opencode_profile = profile.path, profile.name
+        state.pop("may_start", None)
         proc = state.pop("proc", None)
         if proc is not None and hasattr(proc, "kill"):
             await proc.kill()
         if "password" in state:
-            state["password"] = secrets.token_hex(24)
             if not config.opencode_port:
                 state["port"] = free_port(state["address"], config.opencode_port_range)
+            state["password"] = secrets.token_hex(24)
 
 
 class OpenCodeProxyHandler(SuperviseAndProxyHandler):
@@ -126,13 +144,15 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
         super().initialize(state)
         self.assistant = config
         if "password" not in state:
-            state["password"] = secrets.token_hex(24)
-            state["address"] = publish_address()
-            state["port"] = (
+            # All three at once, once a port is found: "password" marks the
+            # state as complete.
+            address = publish_address()
+            port = (
                 int(config.opencode_port)
                 if config.opencode_port
-                else free_port(state["address"], config.opencode_port_range)
+                else free_port(address, config.opencode_port_range)
             )
+            state.update(address=address, port=port, password=secrets.token_hex(24))
         self.host_allowlist = ["localhost", "127.0.0.1", state["address"]]
 
     # The address the sandbox publishes on, instead of localhost.
@@ -145,19 +165,22 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
         return self.state["port"]
 
     def get_cmd(self):
+        # jupyter-server-proxy calls this under the lock, just before it starts
+        # the launcher: only after may_start since the last stop.
+        if not self.state.get("may_start"):
+            raise web.HTTPError(
+                503, "the sandbox was stopped (sign-out or profile switch); try again"
+            )
         # jupyter-server-proxy starts the process in the Jupyter server's own
         # working directory; the launch module changes to the project directory
         # first (bwopencode2 binds it read-write and refuses / and $HOME). The
         # launcher reads the profile itself, changes to its directory (the
         # same one) and mounts its extra paths.
         profile = self.assistant.opencode_profile
-        # A profile's own directory was resolved when it was checked.
-        resolved = self.assistant.opencode_cwd != self.assistant.site_cwd
         return [
             sys.executable,
             "-m",
             "n2snassistant.server.launch",
-            *(["--resolved"] if resolved else []),
             self.assistant.opencode_cwd,
             *self.assistant.launcher,
             "--serve-headless",
@@ -294,28 +317,51 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
                 return False
 
     async def ensure_process(self):
-        # The token holder creates the (empty) token files, and the launcher
-        # bind-mounts them when the sandbox starts: the holder must be up
-        # before the launcher, whether or not the user has signed in yet.
-        if self.assistant.holder is not None and "proc" not in self.state:
-            try:
-                await self.assistant.holder.call("status")
-            except HolderError as e:
-                raise web.HTTPError(503, f"token holder unavailable: {e}") from None
-        # simpervisor restarts the launcher itself when it exits with an error.
-        # After a clean exit (the sandbox stopped on its own) jupyter-server-proxy
-        # would keep the dead handle for the life of the server and every later
-        # request would fail with 500: drop it, so this request starts a fresh
-        # one with a new port and password.
+        # Every start of the launcher, under the lock: the sign-in first (see
+        # may_start), then a port that is free now (chosen at the first request,
+        # it may have been taken since). simpervisor restarts the launcher
+        # itself when it exits with an error. After a clean exit (the sandbox
+        # stopped on its own) jupyter-server-proxy would keep the dead handle
+        # for the life of the server and every later request would fail with
+        # 500: drop it, so this request starts a fresh one with a new password.
         async with self.state["proc_lock"]:
             proc = self.state.get("proc")
-            if proc is not None and not isinstance(proc, str) and not proc.running:
-                self.log.warning("opencode launcher exited (rc=%s); restarting", proc.returncode)
-                del self.state["proc"]
-                self.state["password"] = secrets.token_hex(24)
+            dead = proc is not None and not isinstance(proc, str) and not proc.running
+            if proc is None or dead:
+                await self.may_start()
+                if dead:
+                    self.log.warning(
+                        "opencode launcher exited (rc=%s); restarting", proc.returncode
+                    )
+                    # simpervisor may be about to restart it itself: stop it, or it
+                    # would run on outside the state, where stop_in cannot reach it.
+                    if hasattr(proc, "kill"):
+                        await proc.kill()
+                    del self.state["proc"]
+                    self.state["password"] = secrets.token_hex(24)
                 if not self.assistant.opencode_port:
                     self.state["port"] = free_port(self.address, self.assistant.opencode_port_range)
         await super().ensure_process()
+
+    async def may_start(self):
+        """The token holder creates the (empty) token files, and the launcher
+        bind-mounts them when the sandbox starts: the holder must be up before
+        the launcher. Where the sign-in is required, the sandbox starts only
+        once it is done: a new job is signed out, and a request that is not a
+        page load (an API call, a WebSocket) must not reach a sandbox the
+        router has not let the user into yet."""
+        holder = self.assistant.holder
+        if holder is not None:
+            try:
+                status = await holder.call("status")
+            except HolderError as e:
+                raise web.HTTPError(503, f"token holder unavailable: {e}") from None
+            if self.assistant.require_signin and not status.get("signed_in"):
+                raise web.HTTPError(403, "sign in to the assistant first, from its start page")
+        # Read by get_cmd, at the start itself; stop_in and restart_in clear it,
+        # so a request that saw a running sandbox before a sign-out cannot start
+        # the next one without this check.
+        self.state["may_start"] = True
 
     def get_client_uri(self, protocol, host, port, proxied_path):
         # A Hub or Jupyter token in the URL has done its job here (the request

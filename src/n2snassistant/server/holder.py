@@ -89,7 +89,7 @@ CONNECTION_TIMEOUT = 95.0
 # new one is in the file, so Disconnect leaves no older token working.
 REVOKE_AFTER_REFRESH = {"slack"}
 # A refresh answered with one of these is final: connecting again is the only way.
-DEAD_REFRESH = {"bad_refresh_token", "invalid_refresh_token", "token_revoked"}
+DEAD_REFRESH = {"bad_refresh_token", "invalid_refresh_token", "token_revoked", "wrong_organization"}
 # The same for a direct Entra connection, and for a token that is no longer what was agreed.
 DEAD_DIRECT = {"invalid_grant", "interaction_required", "unexpected_token", "wrong_account"}
 GRAPH_AUDIENCES = ("https://graph.microsoft.com", "00000003-0000-0000-c000-000000000000")
