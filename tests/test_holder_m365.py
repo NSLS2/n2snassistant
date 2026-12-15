@@ -124,6 +124,7 @@ def h(tmp_path, clock):
             "creds_dir": str(tmp_path / "creds"),
             "min_ttl": 1800,
             "refresh_interval": 900,
+            "user_domains": ["example.org"],
             "connections": {
                 "broker_url": "https://assistant.example/_assistant",
                 "hub_token": "hub-token",
@@ -183,7 +184,11 @@ def test_connect_keeps_the_token_without_calling_the_router(h, tmp_path):
 
 @pytest.mark.parametrize(
     ("user", "expected", "error"),
-    [("jroe@example.org", "jdoe", "wrong_account"), ("jdoe@example.org", "", "wrong_account")],
+    [
+        ("jroe@example.org", "jdoe", "wrong_account"),
+        ("jdoe@example.org", "", "wrong_account"),
+        ("jdoe@other.example", "jdoe", "wrong_account"),
+    ],
 )
 def test_a_token_for_someone_else_is_never_kept(h, tmp_path, user, expected, error):
     begin = h.handle({"op": "connect_begin", "provider": "m365", "expected_user": expected})

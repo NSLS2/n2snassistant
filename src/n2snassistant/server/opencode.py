@@ -83,7 +83,7 @@ def free_port(address: str, port_range: str) -> int:
 def listener_uids(address: str, port: int) -> set[int] | None:
     """The user ids of the sockets listening on `address:port` or on every
     address, from /proc/net/tcp (an OSError when it cannot be read). None on
-    systems without it (macOS, which is for development only)."""
+    systems without it (macOS, for development only: see unverified_listener)."""
     if sys.platform != "linux":
         return None
     with open("/proc/net/tcp") as f:
@@ -242,7 +242,11 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
             )
             return False
         if uids is None:
-            return True
+            if not self.assistant.unverified_listener:
+                self.log.warning(
+                    "cannot tell who listens on the port on this system; the password is not sent"
+                )
+            return bool(self.assistant.unverified_listener)
         if uids and uids != {os.getuid()}:
             self.log.warning(
                 "port %s on %s is listened on by uids %s, not only this user; "

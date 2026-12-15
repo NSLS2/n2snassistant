@@ -142,12 +142,30 @@ def main() -> int:
         data={"username": USER, "password": "x", "_xsrf": xsrf},
         allow_redirects=True,
     )
-    # 2. Hub OAuth completes (no confirm page), server is stopped: starting page.
+    # 2. Hub OAuth completes (no confirm page), server is stopped: a page load
+    # does not start it, the user's own same-origin POST does; then the
+    # starting page.
     check(
         "back on router after hub oauth",
         r.url.startswith(ROUTER),
         f"{r.url} {r.status_code} {r.text[:300]!r}",
     )
+    check(
+        "a page load does not start the server: a Start button instead",
+        "Your assistant is stopped" in r.text
+        and '<form method="post" action="/_assistant/signin">' in r.text,
+        r.text[:300],
+    )
+    start = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "same-origin", "Accept": "text/html"}
+    # A browser sends an empty form as application/x-www-form-urlencoded too.
+    r = s.post(
+        ROUTER + "/_assistant/signin",
+        data={"next": ""},
+        headers={**start, "Sec-Fetch-Site": "cross-site"},
+        allow_redirects=False,
+    )
+    check("a cross-site Start is refused", r.status_code == 403, r.status_code)
+    r = s.post(ROUTER + "/_assistant/signin", data={"next": ""}, headers=start)
     check("starting page", "Starting your assistant" in r.text, r.text[:300])
     check(
         "the starting page has the icon, the steps and the status line, and nothing moves",
@@ -460,7 +478,7 @@ def main() -> int:
     )
 
     # 7b. The server's job ends (here: stopped on the Server page) and the
-    # router starts a new one. The new server knows nothing of the sign-in,
+    # user starts a new one. The new server knows nothing of the sign-in,
     # so the router must ask again instead of trusting its cache.
     st = s.get(ROUTER + "/_assistant/status", headers={"Sec-Fetch-Mode": "cors"}).json()
     check(
@@ -535,14 +553,25 @@ def main() -> int:
     r = s.get(ROUTER + "/", allow_redirects=False)
     check(
         "a stopped server: the landing page says so and does not start it",
-        r.status_code == 200 and "Stopped" in r.text and "Starting" not in r.text,
+        r.status_code == 200
+        and "Stopped" in r.text
+        and "Starting" not in r.text
+        and '<form method="post" action="/_assistant/signin">' in r.text,
         r.text[:300],
     )
     r = open_leg(s)
     check(
-        "after a stop, the router starts the server again",
-        r.status_code == 200 and "Starting" in r.text,
+        "after a stop, a page load does not start the server",
+        r.status_code == 200 and "Your assistant is stopped" in r.text,
         r.status_code,
+    )
+    r = s.post(
+        ROUTER + "/_assistant/signin", data={"next": "/"}, headers=post, allow_redirects=False
+    )
+    check(
+        "... Open on the landing page (a POST) starts it and carries on to Open",
+        r.status_code == 302 and r.headers.get("Location", "").startswith("/_assistant/open?next="),
+        f"{r.status_code} {r.headers.get('Location', '')}",
     )
     deadline = time.time() + 90
     while time.time() < deadline:

@@ -11,6 +11,7 @@ servers read), for example:
     }
     c.AssistantServerExtension.redirect_uri = "https://assistant.example.org/_assistant/callback"
     c.AssistantServerExtension.creds_dir = "/run/example/{uid}/{job}/creds"
+    c.AssistantServerExtension.user_domains = ["example.org"]
 
 The sign-in is off until `client_id` is set; OpenCode then relies on whatever
 its managed configuration provides (an API key).
@@ -87,7 +88,12 @@ class AssistantServerExtension(ExtensionApp):
     ).tag(config=True)
     verify_claim = Unicode(
         "preferred_username",
-        help="Id-token claim whose local part must equal the Hub user name.",
+        help="Id-token claim that must be the Hub user name at one of user_domains.",
+    ).tag(config=True)
+    user_domains = List(
+        Unicode(),
+        help="Domains (the part after the @) an Entra name may have: the claim "
+        "must be <Hub user name>@<one of these>. Required with client_id.",
     ).tag(config=True)
     min_ttl = Int(30 * 60, help="Refresh a token when less than this many seconds remain.").tag(
         config=True
@@ -192,6 +198,12 @@ class AssistantServerExtension(ExtensionApp):
         help="Ports to choose from (LO-HI) on the user's publish address. Keep it apart "
         "from the launcher's own --serve range and below the kernel's ephemeral range.",
     ).tag(config=True)
+    unverified_listener = Bool(
+        False,
+        help="Send the web server's password even where the owner of the listening "
+        "port cannot be told (systems without /proc/net/tcp, such as macOS). For "
+        "development on a single-user machine only.",
+    ).tag(config=True)
     opencode_start_timeout = Int(90, help="Seconds to wait for the web server.").tag(config=True)
     require_signin = Bool(
         True,
@@ -217,10 +229,12 @@ class AssistantServerExtension(ExtensionApp):
         )
 
     def initialize_settings(self):
-        if self.client_id and not (self.authority and self.creds_dir and self.redirect_uri):
+        if self.client_id and not (
+            self.authority and self.creds_dir and self.redirect_uri and self.user_domains
+        ):
             raise ValueError(
-                "AssistantServerExtension: authority, creds_dir and redirect_uri are "
-                "required when client_id is set"
+                "AssistantServerExtension: authority, creds_dir, redirect_uri and "
+                "user_domains are required when client_id is set"
             )
         self.creds_dir = self._expand(self.creds_dir) if self.creds_dir else ""
         self.site_cwd = self._expand(self.opencode_cwd)
@@ -265,6 +279,7 @@ class AssistantServerExtension(ExtensionApp):
                 "min_ttl": self.min_ttl,
                 "refresh_interval": self.refresh_interval,
                 "verify_claim": self.verify_claim,
+                "user_domains": list(self.user_domains),
             }
             providers = {}
             parsed = urllib.parse.urlparse(self.redirect_uri)

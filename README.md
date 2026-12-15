@@ -118,8 +118,12 @@ sequenceDiagram
 
   Note over R,S: 2. The user's server
   R->>H: GET /users/<name> (user token)
-  alt server not running
+  alt server stopped
+    R-->>U: "Start the assistant" button (page loads never start a server)
+    U->>R: POST /_assistant/signin (same origin)
     R->>H: POST /users/<name>/servers/<server> {profile}
+  end
+  alt server starting
     R-->>U: "Starting your assistant" page (polls /_assistant/status)
   end
 
@@ -164,6 +168,12 @@ sequenceDiagram
   the server again for every new server start, so a new batch job always
   gets a fresh sign-in; the refresh token lives only in that job's holder
   process and is gone with it.
+- The Entra account must be the Hub user's: the id token's
+  `preferred_username` (`verify_claim`) must be `<Hub user name>@<domain>`,
+  with the domain one of `AssistantServerExtension.user_domains`, compared
+  without case. Any other name (another domain, a guest's) is refused with
+  `wrong_account` and no token is kept. `user_domains` is required with
+  `client_id`. The Microsoft 365 connection checks the same.
 - An API on which the user holds no role (Entra AADSTS50105, answered as
   `invalid_grant`) is not a failure, as in `n2c-token`: its token file stays
   empty, it is listed under `no_access` in `/assistant/status`, the other
@@ -280,11 +290,18 @@ Assistant sign-in and the profile, with buttons for **Open the assistant**,
 Connections, **Server** (see below) and Sign out, and a small JupyterHub link
 under them (`/_assistant/hub`, a redirect to `<hub url>/hub/home`) for people
 who also use notebooks. It never starts a server. **Sign in** is `/_assistant/signin`:
-the Hub sign-in, the server started and the Assistant sign-in, as for any page
-load, then the landing page, so a profile can be chosen before OpenCode starts
-(the sandbox starts at the first request to the web UI). **Open the
-assistant** is `/_assistant/open`: the same, then the web UI on its own host
-name (see "Two host names").
+the Hub sign-in and the Assistant sign-in, as for any page load, then the
+landing page, so a profile can be chosen before OpenCode starts (the sandbox
+starts at the first request to the web UI). **Open the assistant** is
+`/_assistant/open`: the same, then the web UI on its own host name (see "Two
+host names").
+
+Only the user's own same-origin form POST starts a stopped server: a page load
+(a link from elsewhere, a bookmark, the return from the Hub sign-in) finds the
+server stopped and shows a **Start the assistant** button instead, which posts
+to `/_assistant/signin` with the page to go on to. While the server is stopped,
+the landing page's **Open the assistant** is that form, so the usual way in is
+one click as before. The POST also counts as Sign in again after Sign out.
 
 ### The Server page
 
@@ -306,18 +323,40 @@ A page load of the web UI gets a small bar (bottom right, `home_link()` in
 `/`, and **Connections**, to its `/_assistant/connections`, on the router's own
 host name. The router adds them before
 `</body>` of an uncompressed HTML reply to a top-level page load, and asks
-OpenCode for that reply uncompressed and in full (no `If-None-Match` or
-`If-Modified-Since`, so never a `304`, which has no page to add them to); the
-changed page goes out with `Cache-Control: no-store` and without the `ETag`
-and `Last-Modified` of the original. A page larger than 8 MiB (`HOLD_MAX` in
-`router/proxy.py`) is sent as it is, without the buttons, so one user's page
-cannot fill the router's memory. Nothing else is changed. OpenCode's
-Content-Security-Policy allows inline styles but no outside script, so they are
-plain links.
+OpenCode for that reply uncompressed. A page larger than 8 MiB (`HOLD_MAX` in
+`router/proxy.py`), or one that would take the pages held at once past 16 MiB
+for the user or 128 MiB for all users (`HOLD_TOTAL_MAX`), is sent as it is,
+without the buttons, so pages cannot fill the router's memory. Nothing else is
+changed. OpenCode's Content-Security-Policy allows inline styles but no outside
+script, so they are plain links.
+
+Nothing from the web UI is kept by the browser: every proxied reply goes out
+with `Cache-Control: no-store` in place of the caching headers OpenCode sent
+(`Cache-Control`, `Expires`, `Age`, `ETag`, `Last-Modified`, `Pragma`), a
+permanent redirect (`301`, `308`) as the matching temporary one, and the
+browser's conditional headers (`If-None-Match`, `If-Modified-Since`,
+`If-Range`) are not passed on (with `If-Range`, neither is its `Range`, so the
+whole reply comes back); a `304` from OpenCode is answered `502`. The
+hand-off that starts a web UI session (`/_assistant/enter`) also sends
+`Clear-Site-Data: "cache"`, so a session starts with nothing the browser kept
+for the host name. A reply is therefore always the one OpenCode sends now, for
+the session that asked.
 
 The router reads a reply from OpenCode only as fast as the browser takes it
 (a large download to a slow browser waits in OpenCode, not in the router), and
 a browser that has gone ends the request to OpenCode at the next piece of data.
+A WebSocket relays at most 16 MiB unsent in each direction (`PENDING_MAX`, also
+the largest message taken from OpenCode) before it is closed (`1009`), one
+user's WebSockets together at most 32 MiB and everyone's 256 MiB
+(`PENDING_TOTAL_MAX`; the one that would pass either is closed with `1013`, try
+again later). The router pings each browser WebSocket every 30 seconds and
+closes one that has not answered within 30. One user may have 64 requests and 16
+WebSockets open on the web UI's host name at once (`REQUESTS_PER_USER`,
+`WEBSOCKETS_PER_USER` in `router/handlers.py`); one more is refused with `429`.
+A request counts until its reply from OpenCode is over, even when the browser
+has gone. A request body may be 16 MiB (`--max-body-mb`) and must arrive
+within 120 seconds. One user may have 8
+hand-offs under way (`TICKETS_PER_USER`).
 
 Every page the router writes (the landing page, connections, sign-in messages,
 errors, the waiting page) goes through one HTML template with three markers,
@@ -446,7 +485,9 @@ OAuth app's user token; the apps' secrets must not be in a user's job, so:
   app's client secret (`exchange`, `refresh`, `revoke`) at
   `/_assistant/<provider>/exchange`, `/refresh` and `/revoke`. The holder asks
   for them with the Hub API token of its server, which the router checks with
-  the Hub (`GET /hub/api/user`), limited to 30 calls a minute per user. A
+  the Hub (`GET /hub/api/user`), limited to 30 calls a minute per user, with
+  revokes counted apart (30 more), so other calls never hold one back; a token
+  or code over 8 KiB is refused. A
   browser cookie is not accepted there, and neither is the Hub token of a user
   who may not use the assistant (403): it must carry the custom scope
   `custom:n2snassistant:broker` (see below).
@@ -566,7 +607,10 @@ Learned from the first deployment, for the single-user server's environment:
   and every proxied request checks it again (simpervisor restarts a launcher
   that fails on the same port with the same password): a port another user
   on the node holds is refused with 503, and a `/proc/net/tcp` that cannot be
-  read counts as not ready.
+  read counts as not ready. The server runs on Linux only: on a system without
+  `/proc/net/tcp` the owner cannot be told and the password is not sent,
+  unless `unverified_listener` is set, which the development harness does on
+  macOS (a single-user machine) and nothing else should.
 
 ## Development
 

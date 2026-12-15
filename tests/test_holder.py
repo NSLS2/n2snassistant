@@ -104,6 +104,7 @@ def holder(tmp_path, clock):
             "creds_dir": str(tmp_path / "creds"),
             "min_ttl": 1800,
             "refresh_interval": 900,
+            "user_domains": ["example.org"],
         }
     )
     assert reply == {"ok": True}
@@ -149,7 +150,7 @@ def test_configure_reports_an_unusable_creds_dir(tmp_path):
 def test_configure_is_refused_a_second_time(holder, tmp_path):
     """A caller that can reach the socket must not be able to point the
     stored refresh token at another authority."""
-    begin = holder.handle({"op": "begin"})
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
     holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
     reply = holder.handle(
         {
@@ -179,7 +180,7 @@ def test_token_files_exist_empty_before_signin_and_are_rewritten_in_place(holder
     assert oct((tmp_path / "creds").stat().st_mode & 0o777) == "0o700"
     p = tmp_path / "creds" / "aifapim" / "token"
     inode = p.stat().st_ino
-    begin = holder.handle({"op": "begin"})
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
     holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
     first = p.read_text()
     assert first and p.stat().st_ino == inode
@@ -189,7 +190,7 @@ def test_token_files_exist_empty_before_signin_and_are_rewritten_in_place(holder
 
 def test_finish_fails_when_a_scope_refuses_the_refresh_token(holder, tmp_path):
     holder.entra.fail_scope_with = {"api://obs": "invalid_grant"}
-    begin = holder.handle({"op": "begin"})
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
     reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
     assert reply["ok"] is False
     assert reply["error"] == "invalid_grant"
@@ -201,7 +202,7 @@ def test_finish_fails_when_a_scope_refuses_the_refresh_token(holder, tmp_path):
 
 def test_no_role_on_an_api_is_not_a_sign_out(holder, tmp_path):
     holder.entra.no_role_scopes = {"api://obs"}
-    begin = holder.handle({"op": "begin"})
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
     reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
     assert reply["ok"] is True
     status = holder.handle({"op": "status"})
@@ -219,14 +220,14 @@ def test_no_role_on_an_api_is_not_a_sign_out(holder, tmp_path):
 
 
 def test_finish_refuses_an_old_state(holder, clock):
-    begin = holder.handle({"op": "begin"})
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
     clock.t += 601
     reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
     assert reply == {"ok": False, "error": "expired_state"}
 
 
 def test_logout_forgets_pending_signins(holder):
-    begin = holder.handle({"op": "begin"})
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
     holder.handle({"op": "logout"})
     reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
     assert reply == {"ok": False, "error": "unknown_state"}
@@ -290,7 +291,7 @@ def test_finish_unknown_state(holder):
 
 
 def test_finish_bad_code_reports_entra_error(holder):
-    begin = holder.handle({"op": "begin"})
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
     reply = holder.handle({"op": "finish", "code": "bad", "state": begin["state"]})
     assert reply == {"ok": False, "error": "invalid_grant", "detail": "bad code"}
     assert holder.handle({"op": "status"})["signed_in"] is False
@@ -307,8 +308,45 @@ def test_finish_refuses_another_account(holder, tmp_path):
     assert (tmp_path / "creds" / "aifapim" / "token").read_text() == ""
 
 
-def test_tick_refreshes_only_when_near_expiry_and_rotates(holder, clock):
+@pytest.mark.parametrize(
+    "user",
+    [
+        "jdoe@other.example",  # the same name in another domain
+        "jdoe@example.org.other.example",
+        "jdoe_other.example#EXT#@example.org",  # a guest's name in the tenant
+        "jdoe",
+        "@example.org",
+    ],
+)
+def test_finish_refuses_the_same_name_anywhere_else(holder, user):
+    holder.entra.user = user
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
+    reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
+    assert reply["ok"] is False and reply["error"] == "wrong_account"
+    assert holder.handle({"op": "status"})["signed_in"] is False
+
+
+def test_the_domain_is_compared_without_case(holder):
+    holder.entra.user = "JDoe@Example.ORG"
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
+    assert holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})["ok"]
+
+
+def test_no_configured_domain_accepts_no_one(holder):
+    holder.user_domains = []
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
+    reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
+    assert reply["error"] == "wrong_account" and "no domain configured" in reply["detail"]
+
+
+def test_a_begin_without_a_user_signs_no_one_in(holder):
     begin = holder.handle({"op": "begin"})
+    reply = holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
+    assert reply["ok"] is False and reply["error"] == "wrong_account"
+
+
+def test_tick_refreshes_only_when_near_expiry_and_rotates(holder, clock):
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
     holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
     n_refresh = len(holder.entra.refreshed)
     # 15 minutes later: tokens have 45 min left, above min_ttl, nothing to do.
@@ -326,7 +364,7 @@ def test_tick_refreshes_only_when_near_expiry_and_rotates(holder, clock):
 
 
 def test_dead_refresh_token_requires_new_signin(holder, clock):
-    begin = holder.handle({"op": "begin"})
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
     holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
     holder.entra.fail_refresh_with = "invalid_grant"
     reply = holder.handle({"op": "refresh"})
@@ -337,7 +375,7 @@ def test_dead_refresh_token_requires_new_signin(holder, clock):
 
 
 def test_logout_empties_files(holder, tmp_path):
-    begin = holder.handle({"op": "begin"})
+    begin = holder.handle({"op": "begin", "expected_user": "jdoe"})
     holder.handle({"op": "finish", "code": "good-code", "state": begin["state"]})
     p = tmp_path / "creds" / "aifapim" / "token"
     inode = p.stat().st_ino
@@ -367,6 +405,7 @@ def test_serve_speaks_line_protocol(tmp_path):
             "scopes": {"aifapim": "api://gw/x"},
             "redirect_uri": "https://r/cb",
             "creds_dir": str(tmp_path),
+            "user_domains": ["example.org"],
         }
     ) == {"ok": True}
     b = call({"op": "begin", "expected_user": "jdoe"})
@@ -477,6 +516,7 @@ def conns(tmp_path, clock):
             "creds_dir": str(tmp_path / "creds"),
             "min_ttl": 1800,
             "refresh_interval": 900,
+            "user_domains": ["example.org"],
             "connections": CONNECTIONS,
         }
     )
@@ -733,7 +773,7 @@ def test_connections_are_refreshed_without_an_entra_sign_in(conns):
 
 
 def _sign_in(h):
-    begin = h.handle({"op": "begin"})
+    begin = h.handle({"op": "begin", "expected_user": "jdoe"})
     assert h.handle({"op": "finish", "code": "good-code", "state": begin["state"]})["ok"]
 
 

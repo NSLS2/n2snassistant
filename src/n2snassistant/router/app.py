@@ -83,6 +83,9 @@ from .icons import ICON_ROUTES
 from .pages import DEFAULT_TEMPLATE, StaticFiles
 from .slack import SlackApp
 
+# Seconds a request body may take to arrive.
+BODY_TIMEOUT = 120
+
 
 @dataclass
 class Options:
@@ -216,7 +219,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--max-body-mb",
         type=int,
-        default=int(_env("MAX_BODY_MB", "64")),
+        default=int(_env("MAX_BODY_MB", "16")),
         help="largest request body accepted (MiB); also the ceiling for buffered replies",
     )
     p.add_argument("--debug", action="store_true", help="debug logging")
@@ -357,6 +360,7 @@ def make_app(args: argparse.Namespace) -> web.Application:
         hub=hub,
         connections=connections,
         broker_calls={},
+        broker_revokes={},
         assistant=options,
         signin_cache={},
         cookie_secret=cookie_secret,
@@ -367,6 +371,11 @@ def make_app(args: argparse.Namespace) -> web.Application:
         signin_again={},
         open_requests={},
         started=time.time(),
+        # A browser WebSocket that has silently gone is closed, and its slot
+        # and buffers freed (WEBSOCKETS_PER_USER, proxy.PENDING_MAX).
+        # (Tornado uses at most the interval as the timeout.)
+        websocket_ping_interval=30,
+        websocket_ping_timeout=30,
     )
     # The OpenCode host: the ticket hand-off, then OpenCode and nothing else.
     app.add_handlers(
@@ -401,6 +410,9 @@ def main(argv: list[str] | None = None) -> int:
         # Behind the load balancers, which set the forwarded headers.
         xheaders=True,
         max_body_size=args.max_body_mb << 20,
+        # A request body must arrive within this time: a slow sender cannot
+        # hold its buffer open.
+        body_timeout=BODY_TIMEOUT,
     )
     server.listen(args.port, address=args.ip)
     app_log.info(

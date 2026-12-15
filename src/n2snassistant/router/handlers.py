@@ -5,7 +5,8 @@ The router's own host name (--public-url):
     /_assistant/health          no auth; for the load balancer's check
     /_assistant/open            the server running and signed in, then a ticket
                                 for the web UI's host name (Open)
-    /_assistant/signin          the same, then the landing page; a POST is "Sign
+    /_assistant/signin          the same, then the landing page; a POST (same
+                                origin) starts a stopped server, and is "Sign
                                 in again" after Sign out
     /_assistant/oauth_callback  Hub OAuth callback (sign-in to the Hub)
     /_assistant/callback        Entra callback (the Assistant sign-in), relayed
@@ -26,8 +27,9 @@ The web UI's host name (--ui-url):
 On the router's host name every request except /_assistant/health,
 /_assistant/hub, /sw.js, the icons and the static files is authenticated with
 Hub OAuth, and a page load of Open makes sure the user's named server is
-running (starting it, with a waiting page) and that the Assistant sign-in has
-been completed (redirecting to Entra, silently when possible).
+running (a waiting page while it starts; a stopped one is started only by the
+user's own POST, a Start button) and that the Assistant sign-in has been
+completed (redirecting to Entra, silently when possible).
 """
 
 from __future__ import annotations
@@ -64,6 +66,13 @@ UI_SESSION_DAYS = 1
 SIGNED_OUT_COOKIE = "assistant-signed-out"
 SIGNED_OUT_DAYS = 30
 TICKET_SECONDS = 60
+# Hand-offs one user may have under way, and the longest path one goes on to.
+TICKETS_PER_USER = 8
+NEXT_MAX = 2048
+# Open at once, per user, on the web UI's host name (OpenCode keeps one or two
+# event streams and a WebSocket per terminal open in each tab).
+REQUESTS_PER_USER = 64
+WEBSOCKETS_PER_USER = 16
 # "Open the assistant": the server running and signed in, then the web UI.
 OPEN_URL = "/_assistant/open"
 
@@ -199,7 +208,9 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
 
     def end_open_requests(self) -> None:
         """Close what the user's web UI still has open (WebSockets, streams)."""
-        for handler in list(self.settings["open_requests"].pop(self.user_name, ())):
+        # Each request leaves the set itself when it is really over (forget),
+        # so one whose upstream lingers after end() still counts.
+        for handler in list(self.settings["open_requests"].get(self.user_name, ())):
             try:
                 handler.end()
             except Exception as e:  # noqa: BLE001
@@ -216,6 +227,36 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
             f'{hidden if next_url else ""}<button class="button">Sign in again</button></form>'
             '<a class="button alt2" href="/">Start page</a></div>',
         )
+
+    def start_page(self, next_url: str = ""):
+        """Instead of starting a stopped server on a page load: a button, a
+        same-origin POST (SignIn.post), so that only the user starts it."""
+        hidden = f'<input type="hidden" name="next" value="{xhtml_escape(next_url)}">'
+        self.page(
+            "Your assistant is stopped",
+            "<p>Your assistant server is not running.</p>"
+            '<div class="actions"><form method="post" action="/_assistant/signin">'
+            f"{hidden if next_url else ''}"
+            '<button class="button reversed">Start the assistant</button></form>'
+            '<a class="button alt2" href="/">Start page</a></div>',
+        )
+
+    async def start_if_stopped(self) -> bool:
+        """Start the user's server if it is stopped. False after writing a page."""
+        name, token = self.user_name, self.user_token
+        try:
+            model = await self.hub.user_model(name, token)
+            if self.hub.server_state(model) == "stopped":
+                await self.hub.start_server(name, token, self.conf.spawn_options)
+        except HubError as e:
+            self.page(
+                "Could not start your server",
+                f"<p>JupyterHub refused to start the <code>{self.hub.server_name}</code> "
+                f"server: {xhtml_escape(e.message)}</p>",
+                502,
+            )
+            return False
+        return True
 
     def pop_state_cookie(self, name: str) -> bytes | None:
         """The cookie's value (at most an hour old), and the cookie removed."""
@@ -334,7 +375,8 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
     async def ensure_ready(self, next_url: str = "") -> bool:
         """Server running and (when required) signed in. Returns False after
         writing a page or a redirect. After Sign out, neither happens until
-        "Sign in again" (signed_out_page)."""
+        "Sign in again" (signed_out_page). A stopped server is not started
+        here, on a page load, but by the user's own POST (start_page)."""
         if self.signed_out_here():
             self.signed_out_page(next_url)
             return False
@@ -350,17 +392,8 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
             return False
         state = self.hub.server_state(model)
         if state == "stopped":
-            try:
-                await self.hub.start_server(name, token, self.conf.spawn_options)
-            except HubError as e:
-                self.page(
-                    "Could not start your server",
-                    f"<p>JupyterHub refused to start the <code>{self.hub.server_name}</code> "
-                    f"server: {xhtml_escape(e.message)}</p>",
-                    502,
-                )
-                return False
-            state = "pending:spawn"
+            self.start_page(next_url)
+            return False
         if state != "running":
             self.page(
                 "Starting your assistant",
@@ -549,6 +582,8 @@ class Open(Base):
     async def get(self):
         arrived = time.time()
         next_url = local_path(self.get_argument("next", "/"))
+        if len(next_url) > NEXT_MAX:
+            next_url = "/"
         if self.signed_out_here():
             return self.signed_out_page(next_url)
         bind = self.get_argument("bind", "")
@@ -564,6 +599,11 @@ class Open(Base):
             tickets = self.settings["tickets"]
             now = time.monotonic()
             for old in [t for t, entry in tickets.items() if entry[3] < now]:
+                del tickets[old]
+            mine = sorted(
+                (entry[3], t) for t, entry in tickets.items() if entry[0] == self.user_name
+            )
+            for _, old in mine[: max(0, len(mine) - TICKETS_PER_USER + 1)]:
                 del tickets[old]
             ticket = secrets.token_urlsafe(32)
             expires = now + TICKET_SECONDS
@@ -587,12 +627,18 @@ class SignIn(Base):
         if await self.ensure_ready():
             self.redirect("/")
 
-    @web.authenticated
-    def post(self):
-        """Sign in again after Sign out (a same-origin form POST)."""
+    async def post(self):
+        """Start the assistant, or sign in again after Sign out (a same-origin
+        form POST): the server is started if it is stopped, then the page
+        load carries on as Sign in or Open. Without a Hub session (a page left
+        open past it) the Hub sign-in comes first, then the Start button."""
+        if self.current_user is None:
+            return self.redirect("/_assistant/signin")
         self.settings["signin_again"][self.user_name] = time.time()
         full, https = self._cookie(SIGNED_OUT_COOKIE)
         self.clear_cookie(full, path="/", secure=https, samesite="Lax")
+        if not await self.start_if_stopped():
+            return
         next_url = self.get_body_argument("next", "")
         if next_url:
             query = urllib.parse.urlencode({"next": local_path(next_url)})
@@ -903,6 +949,9 @@ class Enter(PathOnlyLogs, web.RequestHandler):
             path="/",
         )
         self.set_header("Referrer-Policy", "no-referrer")
+        # Each session starts with nothing the browser kept for this host name
+        # (web UI replies are no-store; this also drops older copies).
+        self.set_header("Clear-Site-Data", '"cache"')
         self.redirect(next_url)
 
 
@@ -956,8 +1005,17 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
                 return self.back_to_open()
             raise web.HTTPError(403, "no session: open the assistant from its start page")
         self.user_name, self.user_token = session
-        # Kept until it ends, so Sign out can close it (end()).
-        self.settings["open_requests"].setdefault(self.user_name, set()).add(self)
+        # Kept until it ends, so Sign out can close it (end()), and counted:
+        # one user's open requests and WebSockets are limited.
+        mine = self.settings["open_requests"].setdefault(self.user_name, set())
+        self.is_websocket = (
+            self.request.method == "GET"
+            and self.request.headers.get("Upgrade", "").lower() == "websocket"
+        )
+        limit = WEBSOCKETS_PER_USER if self.is_websocket else REQUESTS_PER_USER
+        if sum(1 for h in mine if h.is_websocket == self.is_websocket) >= limit:
+            raise web.HTTPError(429, "too many open connections")
+        mine.add(self)
         if self.request.method not in ("GET", "HEAD", "OPTIONS") and not same_origin(self.request):
             raise web.HTTPError(403, "cross-site request refused")
         # The session cookie (SameSite=Lax) also rides on a sibling host's
@@ -990,6 +1048,11 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
             return False
         cache[cache_key] = time.monotonic() + self.conf.signin_cache_seconds
         return True
+
+    def compute_etag(self):
+        # Tornado would otherwise add its own ETag at finish() and answer the
+        # browser's If-None-Match with a 304: a reply is always sent whole.
+        return None
 
     def target(self, path: str) -> str:
         return self.hub.server_url(self.user_name, opencode_path(path, self.request.query))
@@ -1070,14 +1133,17 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
         self.relay.send(message)
 
     def on_close(self):
+        # Tornado calls this for a plain HTTP request too when the browser
+        # goes; that one is forgotten by on_finish, once the proxying is over.
         if hasattr(self, "relay"):
             self.relay.close()
-        self.forget()
+        if getattr(self, "is_websocket", False) and self.get_status() == 101:
+            self.forget()
 
     def on_finish(self):
         # Tornado also finishes the request when it accepts a WebSocket (101),
         # which stays open until on_close; a refused handshake ends here.
-        if self.get_status() != 101:
+        if not (getattr(self, "is_websocket", False) and self.get_status() == 101):
             self.forget()
 
     def forget(self):
@@ -1150,14 +1216,18 @@ STARTING_SCRIPT = """
       .then(function (r) { return r.json(); })
       .then(function (s) {
       // running: open the assistant; stopped (a server that was stopping when
-      // the page was made): reload, which starts a new one.
-      if (s.server === 'running' || s.server === 'stopped') {
+      // the page was made): reload, which offers Start.
+      if (s.server === 'running') {
         if (phase !== 'open') { at('open'); say('Your server is ready; opening the assistant.'); }
         location.reload();
         return;
       }
+      if (s.server === 'stopped') {
+        location.reload();
+        return;
+      }
       if (s.server === 'pending:stop') {
-        say('Your previous server is still stopping; a new one starts right after.');
+        say('Your previous server is still stopping; you can start it again once it has.');
       } else if (s.server === 'pending:spawn' && Date.now() - started > 300000) {
         say('This is taking longer than usual: the cluster is busy, and your request ' +
             'is still in the queue.');

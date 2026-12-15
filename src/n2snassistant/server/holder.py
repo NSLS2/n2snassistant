@@ -375,6 +375,9 @@ class Holder:
         self.min_ttl = 30 * 60
         self.refresh_interval = 15 * 60
         self.verify_claim = "preferred_username"
+        # The domains (after the "@") an Entra name may have; none: nobody
+        # passes _same_user.
+        self.user_domains: list[str] = []
         self.tenant_id = ""
         # pending sign-in: state -> (verifier, expected_user, started_at)
         self._pending: dict[str, tuple[str, str, float]] = {}
@@ -463,6 +466,7 @@ class Holder:
         self.min_ttl = int(req.get("min_ttl", self.min_ttl))
         self.refresh_interval = int(req.get("refresh_interval", self.refresh_interval))
         self.verify_claim = str(req.get("verify_claim", self.verify_claim))
+        self.user_domains = [str(d).lower() for d in req.get("user_domains") or []]
         if providers:
             self.conns = {name: Connection(dict(cfg)) for name, cfg in providers.items()}
             self.tenant_id = authority.rstrip("/").rsplit("/", 1)[-1]
@@ -509,12 +513,12 @@ class Holder:
             str(req.get("code", "")), verifier, self.redirect_uri, scope
         )
         account = self._account_from(result)
-        if expected_user and not self._same_user(account, expected_user):
+        if not self._same_user(account, expected_user):
             # Tokens for someone else than the Hub user: never kept.
             return {
                 "ok": False,
                 "error": "wrong_account",
-                "detail": f"signed in as {account.get('username')!r}, expected {expected_user!r}",
+                "detail": self._wrong_account(account, expected_user),
             }
         if "refresh_token" not in result:
             return {"ok": False, "error": "no_refresh_token"}
@@ -677,10 +681,7 @@ class Holder:
         result = conn.entra.redeem_code(code, verifier, conn.cfg["redirect_uri"], scope)
         account = self._account_from(result)
         if not self._same_user(account, expected_user):
-            raise EntraError(
-                "wrong_account",
-                f"signed in as {account.get('username')!r}, expected {expected_user!r}",
-            )
+            raise EntraError("wrong_account", self._wrong_account(account, expected_user))
         out = self._checked_direct(conn, result, account.get("oid"))
         out["login"] = account.get("username")
         out["oid"] = account.get("oid")
@@ -745,11 +746,15 @@ class Holder:
             "tid": claims.get("tid"),
         }
 
-    @staticmethod
-    def _same_user(account: dict, expected_user: str) -> bool:
-        username = (account.get("username") or "").lower()
-        local = username.split("@", 1)[0]
-        return bool(local) and local == expected_user.lower()
+    def _same_user(self, account: dict, expected_user: str) -> bool:
+        """The Entra name is the Hub user's: the same local part, at one of
+        the configured domains."""
+        local, at, domain = (account.get("username") or "").lower().rpartition("@")
+        return bool(local and at) and local == expected_user.lower() and domain in self.user_domains
+
+    def _wrong_account(self, account: dict, expected_user: str) -> str:
+        domains = " or ".join(f"@{d}" for d in self.user_domains) or "(no domain configured)"
+        return f"signed in as {account.get('username')!r}, expected {expected_user!r} {domains}"
 
     def _store_access(self, name: str, result: dict) -> None:
         token = result.get("access_token")

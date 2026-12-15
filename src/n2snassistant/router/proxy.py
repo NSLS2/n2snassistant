@@ -30,9 +30,52 @@ MAX_BODY = 1 << 31
 # The most of an HTML page held back to add the home link to; a larger page is
 # sent as it is, without the link, so one user's page cannot fill the router's memory.
 HOLD_MAX = 8 << 20
-# Unsent WebSocket bytes allowed per direction (one larger message still passes).
-PENDING_MAX = 64 << 20
+# The same for all pages held at once, by every user: past it, a page goes out
+# as it is.
+HOLD_TOTAL_MAX = 128 << 20
+# Caching headers from upstream are replaced: every reply is "no-store", so
+# nothing the backend sent outlives the session it was sent in.
+CACHE_HEADERS = {"cache-control", "expires", "age", "etag", "last-modified", "pragma"}
+# Conditional requests are not passed on: a 304 would let the browser reuse a
+# copy stored before.
+CONDITIONAL_HEADERS = {"if-none-match", "if-modified-since", "if-range"}
+# Permanent redirects are remembered by the browser; temporary ones are not.
+TEMPORARY = {301: 302, 308: 307}
+# Unsent WebSocket bytes allowed per direction (one larger message still passes),
+# and the largest message taken from the backend.
+PENDING_MAX = 16 << 20
+# The same for every WebSocket of every user together: past it, the relay that
+# would add more is closed (1013, try again later).
+PENDING_TOTAL_MAX = 256 << 20
 FRAME_COST = 1024
+# Bytes held or unsent now, over all requests and relays of the router, and by
+# user: one user may use twice the per-request limit, so no single user can
+# take the router-wide budget from the others.
+totals = {"held": 0, "pending": 0}
+by_user: dict[str, dict[str, int]] = {"held": {}, "pending": {}}
+
+
+def take(kind: str, user: str, size: int) -> bool:
+    """Count `size` bytes of `kind` for `user`, if both budgets allow it."""
+    if kind == "held":
+        total_max, user_max = HOLD_TOTAL_MAX, 2 * HOLD_MAX
+    else:
+        total_max, user_max = PENDING_TOTAL_MAX, 2 * PENDING_MAX
+    mine = by_user[kind].get(user, 0)
+    if totals[kind] + size > total_max or mine + size > user_max:
+        return False
+    totals[kind] += size
+    by_user[kind][user] = mine + size
+    return True
+
+
+def give(kind: str, user: str, size: int) -> None:
+    totals[kind] -= size
+    left = by_user[kind].get(user, 0) - size
+    if left > 0:
+        by_user[kind][user] = left
+    else:
+        by_user[kind].pop(user, None)
 
 
 def add_before_body_end(page: bytes, html: bytes) -> bytes:
@@ -68,17 +111,24 @@ class _Stream:
 
     def flush_headers(self):
         h = self.handler
-        h.set_status(self.status, self.reason or None)
+        if self.status == 304:
+            # Never asked for (no conditional request is passed on): the
+            # browser would reuse a copy it kept.
+            self.status, self.reason = 502, ""
+        status = TEMPORARY.get(self.status)
+        h.set_status(status or self.status, None if status else self.reason or None)
         h.clear_header("Content-Type")
         h.clear_header("Server")
         for name, value in self.headers.get_all():
             # A header from upstream (code in the sandbox) must not act on the
             # router's own cookies and pages (urls.DROPPED_RESPONSE_HEADERS).
-            if name.lower() in HOP_BY_HOP or name.lower() == "content-length":
+            lower = name.lower()
+            if lower in HOP_BY_HOP or lower == "content-length" or lower in CACHE_HEADERS:
                 continue
             value = response_header(name, value)
             if value is not None:
                 h.set_header(name, value)
+        h.set_header("Cache-Control", "no-store")
 
     def body_cb(self, chunk: bytes):
         if not getattr(self, "_headers_sent", False):
@@ -86,22 +136,16 @@ class _Stream:
             plain = self.headers.get("Content-Encoding", "identity").lower() == "identity"
             if self.add_html and html and plain:
                 self.held = []
-                # The page is changed: a validator of the original would let
-                # the browser reuse an old copy (a 304) without the addition.
-                for name in ("ETag", "Last-Modified", "Cache-Control"):
-                    if name in self.headers:
-                        del self.headers[name]
-                self.headers["Cache-Control"] = "no-store"
             self.flush_headers()
             self._headers_sent = True
         if self.held is not None:
-            self.held_size += len(chunk)
-            if self.held_size <= HOLD_MAX:
+            if self.held_size + len(chunk) <= HOLD_MAX and take("held", self.user, len(chunk)):
+                self.held_size += len(chunk)
                 self.held.append(chunk)
                 return None
             # Too big to hold: what was held goes out as it is, then the rest streams.
             chunk = b"".join(self.held) + chunk
-            self.held = None
+            self.release_held()
         self.handler.write(chunk)
         return self._flushed(self.handler.flush())
 
@@ -117,9 +161,19 @@ class _Stream:
             self.gone = True
             raise httputil.HTTPInputError("the browser closed the connection") from None
 
+    @property
+    def user(self) -> str:
+        return getattr(self.handler, "user_name", "")
+
+    def release_held(self):
+        give("held", self.user, self.held_size)
+        self.held_size = 0
+        self.held = None
+
     def finish_held(self):
         if self.held is not None:
             self.handler.write(add_before_body_end(b"".join(self.held), self.add_html))
+            self.release_held()
 
 
 def _forward_headers(request: httputil.HTTPServerRequest, token: str):
@@ -130,6 +184,12 @@ def _forward_headers(request: httputil.HTTPServerRequest, token: str):
         # router's own (nothing upstream may set one, see flush_headers), and
         # the request is authenticated with the user's Hub token.
         if lower in HOP_BY_HOP or lower in ("host", "authorization", "content-length", "cookie"):
+            continue
+        if lower in CONDITIONAL_HEADERS:
+            continue
+        # A range asked for only if the copy is unchanged (If-Range, dropped
+        # above) would otherwise be sent from a newer one: the whole reply instead.
+        if lower == "range" and "If-Range" in request.headers:
             continue
         if lower == "referer":
             value = without_token_url(value)
@@ -158,12 +218,8 @@ async def proxy_http(
     client = SimpleAsyncHTTPClient(force_instance=True, max_body_size=MAX_BODY)
     headers = _forward_headers(request, token)
     if add_html:
-        # Uncompressed, so the HTML can be changed, and always the whole page:
-        # a 304 has no body to change and the browser would show its own copy.
+        # Uncompressed, so the HTML can be changed.
         headers["Accept-Encoding"] = "identity"
-        for name in ("If-None-Match", "If-Modified-Since"):
-            if name in headers:
-                del headers[name]
     req = httpclient.HTTPRequest(
         url,
         method=request.method,
@@ -178,8 +234,10 @@ async def proxy_http(
         header_callback=stream.header_cb,
         streaming_callback=stream.body_cb,
     )
+    fetched = False
     try:
         await client.fetch(req, raise_error=False)
+        fetched = True
     except httpclient.HTTPClientError as e:
         if stream.gone:
             # The browser left and the request to the backend was ended on purpose.
@@ -193,6 +251,8 @@ async def proxy_http(
         raise web.HTTPError(502, f"upstream unreachable: {e}") from None
     finally:
         client.close()
+        if not fetched and stream.held is not None:
+            stream.release_held()
     if not getattr(stream, "_headers_sent", False):
         # Empty body: headers were never flushed by body_cb.
         stream.flush_headers()
@@ -215,22 +275,33 @@ class WebSocketRelay:
         otherwise make the router buffer without limit."""
         # Every frame costs the router a future and a callback too, so an empty
         # message counts as well.
-        size = len(message) + FRAME_COST
+        # Bytes as queued: a text message is sent as UTF-8.
+        payload = message.encode() if isinstance(message, str) else message
+        size = len(payload) + FRAME_COST
         if self.pending[side] and self.pending[side] + size > PENDING_MAX:
             self.handler.close(code=1009, reason="peer is not reading")
             self.close()
             return
+        user = getattr(self.handler, "user_name", "")
+        if not take("pending", user, size):
+            self.handler.close(code=1013, reason="router busy")
+            self.close()
+            return
         self.pending[side] += size
 
-        def sent(fut):
+        def done():
             self.pending[side] -= size
+            give("pending", user, size)
+
+        def sent(fut):
+            done()
             if not fut.cancelled():
                 fut.exception()  # a closed connection is handled by on_close
 
         try:
             conn.write_message(message, binary=isinstance(message, bytes)).add_done_callback(sent)
         except websocket.WebSocketClosedError:
-            self.pending[side] -= size
+            done()
 
     async def connect(
         self,

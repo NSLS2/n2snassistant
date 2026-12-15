@@ -222,7 +222,15 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
     if project:
         rows.append(("Profile", project_row(project)))
     table = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
-    buttons = button("Open the assistant", "/_assistant/open", "reversed")
+    if state == "stopped":
+        # Starting the server is the user's own same-origin POST, never a page load.
+        buttons = (
+            '<form method="post" action="/_assistant/signin">'
+            '<input type="hidden" name="next" value="/">'
+            '<button class="button reversed">Open the assistant</button></form>'
+        )
+    else:
+        buttons = button("Open the assistant", "/_assistant/open", "reversed")
     if providers:
         buttons += button("Connections", "/_assistant/connections")
     buttons += button("Server", "/_assistant/server")

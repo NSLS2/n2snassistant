@@ -25,6 +25,7 @@ from n2snassistant.router.handlers import (
     OpenCode,
     Reserved,
     ServerPage,
+    SignIn,
     home_link,
     local_path,
 )
@@ -39,6 +40,13 @@ from n2snassistant.router.proxy import (
 from n2snassistant.urls import response_header, without_token
 
 
+@pytest.fixture(autouse=True)
+def fresh_totals():
+    """Each test starts with nothing held or unsent router-wide."""
+    proxy.totals.update(held=0, pending=0)
+    proxy.by_user.update(held={}, pending={})
+
+
 class FakeHandler:
     """Takes the data at once; `delivered` makes the browser slow or gone."""
 
@@ -48,6 +56,7 @@ class FakeHandler:
         self.headers = {}
         self.delivered = delivered
         self.finished = False
+        self.status = None
         self.request = SimpleNamespace(
             method="GET",
             body=b"",
@@ -60,8 +69,8 @@ class FakeHandler:
     def finish(self):
         self.finished = True
 
-    def set_status(self, *_):
-        pass
+    def set_status(self, status, reason=None):
+        self.status = status
 
     def clear_header(self, _):
         pass
@@ -121,6 +130,75 @@ async def test_a_changed_page_cannot_be_reused_from_the_browser_cache():
     assert stream.body_cb(b"<body></body>") is None
     assert "ETag" not in handler.headers and "Last-Modified" not in handler.headers
     assert handler.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        ["Content-Type: text/html", "Content-Encoding: gzip"],
+        ["Content-Type: text/javascript"],
+        ["Content-Type: application/json"],
+    ],
+)
+async def test_no_reply_can_be_kept_by_the_browser(headers):
+    handler = FakeHandler()
+    caching = [
+        "Cache-Control: public, max-age=31536000, immutable",
+        "Expires: Thu, 01 Jan 2099 00:00:00 GMT",
+        "Age: 5",
+        'ETag: "abc"',
+        "Last-Modified: Thu, 01 Jan 2026 00:00:00 GMT",
+    ]
+    await relay(headers + caching, [b"x"], handler=handler)
+    assert handler.headers["Cache-Control"] == "no-store"
+    for name in ("Expires", "Age", "ETag", "Last-Modified"):
+        assert name not in handler.headers
+
+
+@pytest.mark.parametrize(("upstream", "sent"), [(301, 302), (308, 307), (302, 302), (200, 200)])
+def test_a_redirect_without_a_body_is_not_kept_either(upstream, sent):
+    handler = FakeHandler()
+    stream = _Stream(handler)
+    stream.header_cb(f"HTTP/1.1 {upstream} X\r\n")
+    stream.header_cb("Location: /elsewhere\r\n")
+    stream.header_cb("Cache-Control: max-age=31536000\r\n")
+    stream.flush_headers()
+    assert handler.status == sent
+    assert handler.headers["Cache-Control"] == "no-store"
+
+
+def test_conditional_requests_are_not_passed_on():
+    request = SimpleNamespace(
+        headers=httputil.HTTPHeaders(
+            {
+                "If-None-Match": '"abc"',
+                "If-Modified-Since": "x",
+                "If-Range": '"abc"',
+                "Accept": "*/*",
+            }
+        ),
+        remote_ip="192.0.2.1",
+        protocol="https",
+        host="assistant.example",
+    )
+    headers = proxy._forward_headers(request, "user-token")
+    assert "Accept" in headers
+    for name in ("If-None-Match", "If-Modified-Since", "If-Range"):
+        assert name not in headers
+
+
+@pytest.mark.parametrize(("if_range", "kept"), [(True, False), (False, True)])
+def test_a_range_on_condition_becomes_the_whole_reply(if_range, kept):
+    sent = {"Range": "bytes=100-"}
+    if if_range:
+        sent["If-Range"] = '"abc"'
+    request = SimpleNamespace(
+        headers=httputil.HTTPHeaders(sent),
+        remote_ip="192.0.2.1",
+        protocol="https",
+        host="assistant.example",
+    )
+    assert ("Range" in proxy._forward_headers(request, "user-token")) is kept
 
 
 async def test_other_replies_stream_unchanged():
@@ -195,6 +273,36 @@ async def streaming_backend():
     server.add_sockets([sock])
     yield f"http://127.0.0.1:{port}/"
     server.stop()
+
+
+@pytest.mark.parametrize("cls", [OpenCode, web.RequestHandler])
+async def test_a_web_ui_page_is_never_answered_304_by_the_router(cls):
+    class Page(cls):
+        async def prepare(self):
+            pass
+
+        async def get(self):
+            self.write(b"<body>x</body>")
+
+    sock, port = bind_unused_port()
+    server = HTTPServer(web.Application([("/", Page)]))
+    server.add_sockets([sock])
+    client = SimpleAsyncHTTPClient(force_instance=True)
+    try:
+        r = await client.fetch(
+            f"http://127.0.0.1:{port}/", headers={"If-None-Match": "*"}, raise_error=False
+        )
+    finally:
+        client.close()
+        server.stop()
+    # Tornado's own default answers 304; the web UI handler does not.
+    assert r.code == (200 if cls is OpenCode else 304)
+
+
+async def test_text_websocket_messages_count_their_utf8_bytes():
+    peer = StalledPeer()
+    WebSocketRelay(peer)._forward("browser", peer, "\U0001f600" * 10)
+    assert proxy.totals["pending"] == 40 + FRAME_COST
 
 
 def stream_through(url, handler):
@@ -296,6 +404,77 @@ async def test_a_websocket_peer_that_stops_reading_is_closed():
     assert browser.closed is None
     relay._forward("browser", browser, chunk)
     assert browser.closed == 1009
+
+
+async def test_all_websockets_together_have_a_budget(monkeypatch):
+    monkeypatch.setattr(proxy, "PENDING_TOTAL_MAX", 3 * FRAME_COST)
+    peers = [StalledPeer() for _ in range(3)]
+    for peer in peers:
+        WebSocketRelay(peer)._forward("browser", peer, b"")
+    assert [p.closed for p in peers] == [None, None, None]
+    late = StalledPeer()
+    WebSocketRelay(late)._forward("browser", late, b"")
+    assert late.closed == 1013
+
+
+async def test_sent_websocket_bytes_leave_the_budget():
+    class Peer(StalledPeer):
+        def write_message(self, message, binary=False):
+            done = asyncio.get_running_loop().create_future()
+            done.set_result(None)
+            return done
+
+    peer = Peer()
+    WebSocketRelay(peer)._forward("browser", peer, b"x" * 100)
+    await asyncio.sleep(0)
+    assert proxy.totals["pending"] == 0
+
+
+async def test_one_user_has_only_a_share_of_the_websocket_budget():
+    def relay_of(user):
+        peer = StalledPeer()
+        peer.user_name = user
+        return peer, WebSocketRelay(peer)
+
+    peers = []
+    for _ in range(3):
+        peer, relay = relay_of("jdoe")
+        relay._forward("browser", peer, b"x" * (PENDING_MAX - FRAME_COST))
+        peers.append(peer)
+    assert [p.closed for p in peers] == [None, None, 1013]
+    other, relay = relay_of("jroe")
+    relay._forward("browser", other, b"x")
+    assert other.closed is None
+
+
+async def test_one_user_has_only_a_share_of_the_held_pages(monkeypatch):
+    monkeypatch.setattr(proxy, "HOLD_MAX", 13)  # a share of 26
+    handler = FakeHandler()
+    handler.user_name = "jdoe"
+    proxy.by_user["held"]["jdoe"] = 21
+    proxy.totals["held"] = 21
+    page = await relay(["Content-Type: text/html"], [b"<body>", b"</body>"], handler=handler)
+    assert page == b"<body></body>"
+    assert await relay(["Content-Type: text/html"], [b"<body>", b"</body>"]) == (
+        b"<body><a>home</a></body>"
+    )
+
+
+def test_a_304_from_upstream_is_not_passed_on():
+    handler = FakeHandler()
+    stream = _Stream(handler)
+    stream.header_cb("HTTP/1.1 304 Not Modified\r\n")
+    stream.flush_headers()
+    assert handler.status == 502
+
+
+async def test_all_held_pages_together_have_a_budget(monkeypatch):
+    monkeypatch.setattr(proxy, "HOLD_TOTAL_MAX", 20)
+    first = await relay(["Content-Type: text/html"], [b"<body>", b"</body>"])
+    assert first == b"<body><a>home</a></body>" and proxy.totals["held"] == 0
+    proxy.totals["held"] = 15  # other pages held at the same time
+    busy = await relay(["Content-Type: text/html"], [b"<body>", b"</body>"])
+    assert busy == b"<body></body>"
 
 
 async def test_a_large_single_websocket_message_still_passes():
@@ -411,7 +590,7 @@ def test_upstream_cannot_set_a_cookie():
         ),
     )
     _Stream.flush_headers(stream)
-    assert set_headers == ["Content-Type"]
+    assert set_headers == ["Content-Type", "Cache-Control"]
 
 
 @pytest.mark.parametrize(
@@ -561,9 +740,11 @@ async def test_a_long_url_is_not_kept_for_a_signed_out_user():
     assert e.value.status_code == 414
 
 
-def ui_handler(cookie, model, signed_out=None):
+def ui_handler(cookie, model, signed_out=None, open_requests=None, headers=None):
     handler = object.__new__(OpenCode)
-    handler.request = SimpleNamespace(protocol="https")
+    handler.request = SimpleNamespace(
+        protocol="https", method="GET", headers=httputil.HTTPHeaders(headers or {})
+    )
     handler.get_secure_cookie = lambda name, max_age_days=None: (
         cookie if name == "__Host-assistant-ui" else None
     )
@@ -575,6 +756,7 @@ def ui_handler(cookie, model, signed_out=None):
         settings={
             "started": 0,
             "signed_out": signed_out or {},
+            "open_requests": {} if open_requests is None else open_requests,
             "hub_auth": SimpleNamespace(
                 user_for_token=user_for_token,
                 access_scopes={"access:services!service=assistant"},
@@ -607,6 +789,36 @@ async def test_the_web_ui_session_is_the_users_only_while_it_holds(cookie, model
     assert (session == ("jdoe", "t")) is kept
 
 
+async def test_only_a_get_counts_as_a_websocket():
+    cookie = b'{"user": "jdoe", "token": "t", "at": 100}'
+    handler = ui_handler(cookie, ALLOWED, None, {}, {"Upgrade": "websocket"})
+    handler.request.method = "POST"
+    with pytest.raises(web.HTTPError):  # a cross-site POST; counted first
+        await OpenCode.prepare(handler)
+    assert handler.is_websocket is False
+
+
+@pytest.mark.parametrize("websocket", [False, True])
+async def test_one_user_can_hold_only_so_many_connections(websocket):
+    from n2snassistant.router.handlers import REQUESTS_PER_USER, WEBSOCKETS_PER_USER
+
+    cookie = b'{"user": "jdoe", "token": "t", "at": 100}'
+    headers = {"Upgrade": "websocket"} if websocket else {}
+    limit = WEBSOCKETS_PER_USER if websocket else REQUESTS_PER_USER
+
+    class Open:  # an open request; hashable, as the handlers are
+        def __init__(self, ws):
+            self.is_websocket = ws
+
+    others = {Open(not websocket) for _ in range(100)}
+    held = {Open(websocket) for _ in range(limit - 1)}
+    open_requests = {"jdoe": others | held, "jroe": {Open(websocket)}}
+    await OpenCode.prepare(ui_handler(cookie, ALLOWED, None, open_requests, headers))
+    with pytest.raises(web.HTTPError) as e:
+        await OpenCode.prepare(ui_handler(cookie, ALLOWED, None, open_requests, headers))
+    assert e.value.status_code == 429
+
+
 def enter_handler(ticket, nonce, tickets):
     sent = {}
     handler = object.__new__(Enter)
@@ -621,10 +833,44 @@ def enter_handler(ticket, nonce, tickets):
     handler.get_secure_cookie = lambda name, max_age_days=None: nonce
     handler.clear_cookie = lambda *a, **k: None
     handler.set_secure_cookie = lambda name, value, **kw: sent.update(cookie=name)
-    handler.set_header = lambda k, v: None
+    handler.set_header = lambda k, v: sent.setdefault("headers", {}).update({k: v})
     handler.redirect = lambda url: sent.update(to=url)
     Enter.get(handler)
     return sent
+
+
+async def test_one_user_has_only_a_few_hand_offs_under_way():
+    from n2snassistant.router.handlers import NEXT_MAX, TICKETS_PER_USER
+
+    tickets = {"theirs": ("jroe", "t", "/", time.monotonic() + 60, "b", 1.0)}
+    shown = {}
+
+    async def ready(next_url=""):
+        return True
+
+    def open_once(next_url):
+        handler = object.__new__(Open)
+        handler._current_user = {"name": "jdoe"}
+        handler.hub_auth = SimpleNamespace(get_token=lambda h: "t")
+        handler.application = SimpleNamespace(
+            settings={
+                "tickets": tickets,
+                "assistant": SimpleNamespace(ui_url="https://ui.example.org"),
+            }
+        )
+        handler.signed_out_here = lambda: False
+        handler.ensure_ready = ready
+        args = {"next": next_url, "bind": "a" * 64}
+        handler.get_argument = lambda name, default="": args.get(name, default)
+        handler.redirect = lambda url: shown.update(to=url)
+        return Open.get.__wrapped__(handler)
+
+    for _ in range(TICKETS_PER_USER + 3):
+        await open_once("/x")
+    mine = [e for e in tickets.values() if e[0] == "jdoe"]
+    assert len(mine) == TICKETS_PER_USER and "theirs" in tickets
+    await open_once("/" + "y" * NEXT_MAX)
+    assert max(tickets.values(), key=lambda e: e[3])[2] == "/"
 
 
 def test_a_ticket_works_once_only_in_the_browser_that_asked_for_it():
@@ -638,6 +884,8 @@ def test_a_ticket_works_once_only_in_the_browser_that_asked_for_it():
 
     shared = tickets()
     sent = enter_handler("good", b"n0nce", shared)
+    # A new session starts with nothing the browser kept for the host name.
+    assert sent.pop("headers")["Clear-Site-Data"] == '"cache"'
     assert sent == {"cookie": "__Host-assistant-ui", "to": "/x"}
     # Again, expired, or in another browser (no nonce, or another one): refused.
     for ticket, nonce, store in (
@@ -684,10 +932,83 @@ async def test_after_sign_out_open_asks_instead_of_signing_in():
     assert shown == {"next": "/x"}
 
 
+class StartHub:
+    server_name = "oc"
+
+    def __init__(self, state):
+        self.state, self.started = state, []
+
+    async def user_model(self, name, token):
+        return {}
+
+    def server_state(self, model):
+        return self.state
+
+    async def start_server(self, name, token, options):
+        self.started.append(name)
+
+
+def start_handler(cls, state, next_url=""):
+    shown = {}
+    handler = object.__new__(cls)
+    handler._current_user = {"name": "jdoe"}
+    handler.hub_auth = SimpleNamespace(get_token=lambda h: "t")
+    handler.application = SimpleNamespace(
+        settings={
+            "hub": StartHub(state),
+            "assistant": SimpleNamespace(spawn_options={}, signin=False),
+            "signin_again": {},
+        }
+    )
+    handler.signed_out_here = lambda: False
+    handler.page = lambda title, body, code=200, **kw: shown.update(title=title, body=body)
+    handler.redirect = lambda url: shown.update(to=url)
+    handler.get_body_argument = lambda name, default="": next_url if name == "next" else default
+    handler._cookie = lambda name: (name, True)
+    handler.clear_cookie = lambda *a, **kw: None
+    return handler, shown
+
+
+async def test_a_page_load_never_starts_a_stopped_server():
+    handler, shown = start_handler(SignIn, "stopped")
+    assert await handler.ensure_ready("/x") is False
+    assert handler.hub.started == []
+    assert shown["title"] == "Your assistant is stopped"
+    assert '<form method="post" action="/_assistant/signin">' in shown["body"]
+    assert 'name="next" value="/x"' in shown["body"]
+
+
+@pytest.mark.parametrize(("state", "started"), [("stopped", ["jdoe"]), ("running", [])])
+async def test_the_users_own_post_starts_the_server(state, started):
+    handler, shown = start_handler(SignIn, state, next_url="/x")
+    await SignIn.post(handler)
+    assert handler.hub.started == started
+    assert shown["to"] == "/_assistant/open?" + urllib.parse.urlencode({"next": "/x"})
+
+
+async def test_a_start_without_a_hub_session_signs_in_first():
+    handler, shown = start_handler(SignIn, "stopped")
+    handler._current_user = None
+    await SignIn.post(handler)
+    assert shown == {"to": "/_assistant/signin"} and handler.hub.started == []
+
+
+@pytest.mark.parametrize(("status", "forgotten"), [(101, True), (200, False)])
+def test_a_closed_http_request_keeps_its_slot_until_it_is_finished(status, forgotten):
+    handler = object.__new__(OpenCode)
+    handler.user_name = "jdoe"
+    handler.is_websocket = status == 101
+    handler.get_status = lambda: status
+    handler.application = SimpleNamespace(settings={"open_requests": {"jdoe": {handler}}})
+    handler.on_close()
+    assert (handler not in handler.settings["open_requests"]["jdoe"]) is forgotten
+
+
 @pytest.mark.parametrize(("status", "kept"), [(101, True), (400, False), (200, False)])
 def test_a_request_is_kept_for_sign_out_only_while_it_is_open(status, kept):
     handler = object.__new__(OpenCode)
     handler.user_name = "jdoe"
+    handler.is_websocket = True
     handler.get_status = lambda: status
     handler.application = SimpleNamespace(settings={"open_requests": {"jdoe": {handler}}})
     handler.on_finish()
