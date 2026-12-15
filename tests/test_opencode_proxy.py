@@ -355,4 +355,29 @@ async def test_no_start_without_the_check_since_the_last_stop():
     await opencode.stop_in(handler.state)
     with pytest.raises(HTTPError) as e:
         OpenCodeProxyHandler.get_cmd(handler)
-    assert e.value.status_code == 403
+    assert e.value.status_code == 503
+
+
+async def test_a_dead_handle_is_killed_before_it_is_dropped(monkeypatch):
+    killed = []
+
+    async def parent(self):
+        pass
+
+    async def kill():
+        killed.append(True)
+
+    async def status(op, **fields):
+        return {"signed_in": True}
+
+    monkeypatch.setattr(opencode.SuperviseAndProxyHandler, "ensure_process", parent)
+    handler = object.__new__(OpenCodeProxyHandler)
+    dead = SimpleNamespace(running=False, returncode=1, kill=kill)
+    handler.state = {"proc_lock": asyncio.Lock(), "proc": dead, "password": "p"}
+    handler.assistant = SimpleNamespace(
+        holder=SimpleNamespace(call=status), require_signin=True, opencode_port=24800
+    )
+    quiet = SimpleNamespace(warning=lambda *a: None)
+    monkeypatch.setattr(OpenCodeProxyHandler, "log", property(lambda self: quiet))
+    await OpenCodeProxyHandler.ensure_process(handler)
+    assert killed == [True] and "proc" not in handler.state and handler.state["may_start"]

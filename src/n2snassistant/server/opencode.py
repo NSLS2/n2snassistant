@@ -168,7 +168,9 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
         # jupyter-server-proxy calls this under the lock, just before it starts
         # the launcher: only after may_start since the last stop.
         if not self.state.get("may_start"):
-            raise web.HTTPError(403, "sign in to the assistant first, from its start page")
+            raise web.HTTPError(
+                503, "the sandbox was stopped (sign-out or profile switch); try again"
+            )
         # jupyter-server-proxy starts the process in the Jupyter server's own
         # working directory; the launch module changes to the project directory
         # first (bwopencode2 binds it read-write and refuses / and $HOME). The
@@ -331,6 +333,10 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
                     self.log.warning(
                         "opencode launcher exited (rc=%s); restarting", proc.returncode
                     )
+                    # simpervisor may be about to restart it itself: stop it, or it
+                    # would run on outside the state, where stop_in cannot reach it.
+                    if hasattr(proc, "kill"):
+                        await proc.kill()
                     del self.state["proc"]
                     self.state["password"] = secrets.token_hex(24)
                 if not self.assistant.opencode_port:
