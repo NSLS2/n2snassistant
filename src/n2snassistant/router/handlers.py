@@ -903,7 +903,7 @@ class Landing(Base):
             raise web.HTTPError(403, "not a service worker")
         if self.current_user is None:
             if self.is_landing():
-                return self.page("NSLS-II Assistant", landing_public(self.settings["connections"]))
+                return self.page("NSLS-II Assistant", landing_public())
             if self.is_navigation():
                 self.redirect(self.get_login_url())
                 return

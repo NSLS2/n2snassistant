@@ -130,8 +130,8 @@ def main() -> int:
         r.status_code == 200
         and "E2E site" in r.text
         and "/_assistant/signin" in r.text
-        and "GitHub" in r.text
-        and "Microsoft 365" in r.text,
+        and "OpenCode, an AI coding assistant, in your browser." in r.text
+        and "GitHub" not in r.text,
         f"{r.status_code} {r.text[:200]}",
     )
     r = s.get(ROUTER + "/_assistant/static/site.css", allow_redirects=False)

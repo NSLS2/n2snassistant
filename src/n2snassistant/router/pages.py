@@ -173,23 +173,9 @@ STATE_TEXT = {
 }
 
 
-def landing_public(providers: dict) -> str:
-    names = [xhtml_escape(p.title) for p in providers.values()]
-    titles = " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
-    optional = (
-        f"<li>Optional, read-only connections to your own {titles}, which you "
-        "switch on and off yourself.</li>"
-        if providers
-        else ""
-    )
+def landing_public() -> str:
     return (
-        "<p>OpenCode, an AI coding assistant, in your browser. It runs in a sandbox on the "
-        "NSLS-II cluster, as your own user.</p>"
-        "<ul><li>You sign in with your BNL account through JupyterHub, then with Microsoft "
-        "Entra ID for the AI gateway.</li>"
-        f"{optional}"
-        "<li>Access is limited to the groups and people NSLS-II has enabled. Its use "
-        "follows the NSLS-II AI Coding Assistant Policy.</li></ul>"
+        "<p>OpenCode, an AI coding assistant, in your browser.</p>"
         f'<div class="actions">{button("Sign in", "/_assistant/signin", "reversed")}</div>'
     )
 

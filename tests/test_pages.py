@@ -31,12 +31,16 @@ def test_the_built_in_template_has_the_markers_and_the_icons():
     assert "%%" not in out and "<h1>Title</h1><p>body</p>" in out and "/icons/prod/" in out
 
 
-def test_the_public_landing_page_names_the_connections_and_offers_sign_in():
-    html = landing_public(PROVIDERS)
+def test_the_public_landing_page_is_one_line_and_sign_in():
+    html = landing_public()
     # Sign in ends on the landing page (/_assistant/signin), not in the web UI.
-    assert "GitHub and Microsoft 365" in html and 'href="/_assistant/signin"' in html
-    assert "/_assistant/open" not in html
-    assert "connections" not in landing_public({}).lower()
+    assert html == (
+        "<p>OpenCode, an AI coding assistant, in your browser.</p>"
+        '<div class="actions"><a class="button reversed" href="/_assistant/signin">'
+        "Sign in</a></div>"
+    )
+    for gone in ("sandbox", "JupyterHub", "Entra", "connections", "Policy"):
+        assert gone.lower() not in html.lower()
 
 
 def test_a_stopped_server_says_so_and_offers_connections():
