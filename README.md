@@ -465,8 +465,8 @@ server in the sandbox, reachable on that node at the user's own address
 `127.H1.H2.1:PORT`, the one OpenCode's web server is on (not from the user's
 browser, and not from other nodes); a `host_port` port is the node's
 `127.0.0.1:PORT`, reachable in the sandbox at `127.0.0.1:SANDBOXPORT`. The
-extension only checks that each is a list of strings or numbers and shows them;
-a port the launcher refuses stops the sandbox from starting.
+extension only checks that each is a list of strings or numbers; a port the
+launcher refuses stops the sandbox from starting.
 
 Here, `dir` must be an existing directory inside the user's home, given by
 its real path (one reached through a symlink, or with a `..` in it, is
@@ -490,8 +490,8 @@ keep the file's order. A new server starts with the first usable profile; with
 none the site's `opencode_cwd` is used with no profile, and a broken file is
 reported on the landing page.
 
-The landing page's "Profile" row shows the profile, its directory, its extra
-paths and its ports, as a drop-down and a **Switch** button. The drop-down
+The landing page's "Profile" row shows the profile and its directory, as a
+drop-down and a **Switch** button (not its extra paths or ports). The drop-down
 always has `default`, the site's `opencode_cwd` with no extra paths or ports
 (so no profile may be called `default`), even with no settings file. A server
 from before profiles (0.0.20 and older) shows only its directory and asks for

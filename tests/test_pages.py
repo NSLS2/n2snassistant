@@ -73,16 +73,8 @@ def row(project):
     return landing_user("j", "running", {"project_dir": project}, {})
 
 
-def profile(name, path, refused="", ro=(), rw=(), publish=(), host_port=()):
-    return {
-        "name": name,
-        "path": path,
-        "ro": list(ro),
-        "rw": list(rw),
-        "publish": list(publish),
-        "host_port": list(host_port),
-        "refused": refused,
-    }
+def profile(name, path, refused="", **extra):
+    return {"name": name, "path": path, "refused": refused, **extra}
 
 
 def test_a_server_from_before_profiles_shows_its_directory_and_no_switch():
@@ -161,7 +153,8 @@ def test_no_profile_shows_the_directory_and_a_refused_profile_is_noted():
     assert "<select" not in bad
 
 
-def test_one_profile_is_plain_text_with_its_mounts_and_ports():
+def test_one_profile_is_plain_text_without_its_mounts_and_ports():
+    # An older server still sends the mounts and ports; the page leaves them out.
     html = row(
         {
             "profile": "xpd",
@@ -180,10 +173,8 @@ def test_one_profile_is_plain_text_with_its_mounts_and_ports():
         }
     )
     assert '<div class="project">xpd (~/xpd)' in html and "<select" not in html
-    assert "Also mounted read-only: ~/reference, ~/a" in html
-    assert "Also mounted read-write: ~/s" in html
-    assert "Ports published from the sandbox: 8888, 9000:8000" in html
-    assert "Ports of this node opened into the sandbox: 5432:15432" in html
+    for gone in ("~/reference", "~/s", "8888", "5432", "Also mounted", "Ports"):
+        assert gone not in html
 
 
 def test_several_profiles_offer_a_switch_with_the_current_one_selected():

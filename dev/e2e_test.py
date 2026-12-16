@@ -693,7 +693,7 @@ def main() -> int:
         and '<option value="projects" selected>projects (~/Projects)</option>' in r.text
         and '<option value="assistant">assistant (~/assistant)</option>' in r.text
         and '<option value="default">default (~/assistant)</option>' in r.text
-        and "Also mounted read-only: ~/data" in r.text
+        and "~/data" not in r.text
         and "Profile keys was refused: ~/.ssh is inside a dot-directory" in r.text,
         r.text[-1500:],
     )

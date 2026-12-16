@@ -168,20 +168,9 @@ def project_row(project: dict) -> str:
     if default_path:
         usable["default"] = {"path": default_path}
     current = project["profile"] or ("default" if default_path else "")
-    mine = usable.get(current, {})
     notes = "".join(
         f"<small>{xhtml_escape(text)}</small>"
         for text in [
-            *(
-                f"{what}: {', '.join(mine[key])}"
-                for key, what in (
-                    ("ro", "Also mounted read-only"),
-                    ("rw", "Also mounted read-write"),
-                    ("publish", "Ports published from the sandbox"),
-                    ("host_port", "Ports of this node opened into the sandbox"),
-                )
-                if mine.get(key)
-            ),
             project.get("note"),
             *(f"Profile {c['name']} was refused: {c['refused']}" for c in choices if c["refused"]),
             "Add profiles in ~/.config/n2snassistant.json." if list(usable) == ["default"] else "",
