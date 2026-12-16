@@ -105,6 +105,47 @@ table.status th { background: #eaeaea; }
 <body><h1>%%TITLE%%</h1>%%BODY%%%%SCRIPT%%</body></html>
 """.replace("</style>", STARTING_CSS + "</style>")
 
+# On every page: a form that starts the server (class "starts") waits for the
+# Hub to answer, a few seconds with the old page unchanged, so its button says
+# what is happening. Without the script the form works as before.
+START_FORM_SCRIPT = """
+<script>
+(function () {
+  var forms = document.querySelectorAll('form.starts');
+  if (!forms.length) { return; }
+  var note = document.createElement('p');
+  note.className = 'start-note';
+  note.setAttribute('role', 'status');
+  note.setAttribute('aria-live', 'polite');
+  var actions = forms[0].closest('.actions') || forms[0];
+  actions.parentNode.insertBefore(note, actions.nextSibling);
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (e.defaultPrevented || !form.classList.contains('starts')) { return; }
+    var b = form.querySelector('button');
+    if (b) {
+      b.setAttribute('data-label', b.textContent);
+      b.disabled = true;
+      b.textContent = 'Starting your assistant\u2026';
+    }
+    note.textContent = 'Starting your server; this takes a few seconds.';
+  });
+  // Back from the next page shows this one from the cache: the button again.
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) { return; }
+    forms.forEach(function (form) {
+      var b = form.querySelector('button');
+      if (b && b.hasAttribute('data-label')) {
+        b.textContent = b.getAttribute('data-label');
+        b.disabled = false;
+      }
+    });
+    note.textContent = '';
+  });
+})();
+</script>
+"""
+
 MARKERS = re.compile(r"%%(TITLE|BODY|SCRIPT)%%")
 
 
@@ -214,7 +255,7 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
     if state == "stopped":
         # Starting the server is the user's own same-origin POST, never a page load.
         buttons = (
-            '<form method="post" action="/_assistant/signin">'
+            '<form class="starts" method="post" action="/_assistant/signin">'
             '<input type="hidden" name="next" value="/">'
             '<button class="button reversed">Open the assistant</button></form>'
         )
@@ -253,8 +294,9 @@ def when(iso: str | None, now: datetime) -> str:
 
 def action(name: str, label: str, kind: str = "", confirm: str = "") -> str:
     check = f" onsubmit=\"return confirm('{confirm}')\"" if confirm else ""
+    starts = ' class="starts"' if name == "start" else ""
     return (
-        f'<form method="post" action="/_assistant/server"{check}>'
+        f'<form{starts} method="post" action="/_assistant/server"{check}>'
         f'<input type="hidden" name="action" value="{name}">'
         f'<button class="button {kind}">{label}</button></form>'
     )

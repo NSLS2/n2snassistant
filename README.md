@@ -330,6 +330,13 @@ server stopped and shows a **Start the assistant** button instead, which posts
 to `/_assistant/signin` with the page to go on to. While the server is stopped,
 the landing page's **Open the assistant** is that form, so the usual way in is
 one click as before. The POST also counts as Sign in again after Sign out.
+The Hub answers a start only when the spawn has finished, a few seconds later,
+so a small page script (`START_FORM_SCRIPT` in `router/pages.py`, on every
+page) disables the button of each form that can start the server (class
+`starts`: the landing page, **Start the assistant**, **Sign in again** and the
+Server page's **Start**), changes its label to "Starting your assistant…" and
+says so in a status line; Back to the page restores it. Without the script the
+forms work the same.
 
 ### The Server page
 

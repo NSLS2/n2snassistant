@@ -1096,7 +1096,7 @@ async def test_a_page_load_never_starts_a_stopped_server():
     assert await handler.ensure_ready("/x") is False
     assert handler.hub.started == []
     assert shown["title"] == "Your assistant is stopped"
-    assert '<form method="post" action="/_assistant/signin">' in shown["body"]
+    assert '<form class="starts" method="post" action="/_assistant/signin">' in shown["body"]
     assert 'name="next" value="/x"' in shown["body"]
 
 

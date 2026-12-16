@@ -169,7 +169,7 @@ def main() -> int:
     check(
         "a page load does not start the server: a Start button instead",
         "Your assistant is stopped" in r.text
-        and '<form method="post" action="/_assistant/signin">' in r.text,
+        and '<form class="starts" method="post" action="/_assistant/signin">' in r.text,
         r.text[:300],
     )
     start = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "same-origin", "Accept": "text/html"}
@@ -182,7 +182,7 @@ def main() -> int:
     )
     check("a cross-site Start is refused", r.status_code == 403, r.status_code)
     r = s.post(ROUTER + "/_assistant/signin", data={"next": ""}, headers=start)
-    check("starting page", "Starting your assistant" in r.text, r.text[:300])
+    check("starting page", "Starting your assistant" in r.text.split("<script>")[0], r.text[:300])
     check(
         "the starting page has the icon, the steps and the status line, and nothing moves",
         'class="starting-icon"' in r.text
@@ -623,8 +623,9 @@ def main() -> int:
         "a stopped server: the landing page says so and does not start it",
         r.status_code == 200
         and "Stopped" in r.text
-        and "Starting" not in r.text
-        and '<form method="post" action="/_assistant/signin">' in r.text,
+        and "Starting" not in r.text.split("<script>")[0]
+        and '<form class="starts" method="post" action="/_assistant/signin">' in r.text
+        and "Starting your server; this takes a few seconds." in r.text,
         r.text[:300],
     )
     r = open_leg(s)
@@ -1216,7 +1217,7 @@ def main() -> int:
         "Start on the Server page goes back to the page",
         r.url == ROUTER + "/_assistant/server"
         and r.status_code == 200
-        and ("Starting" in r.text or "Running" in r.text),
+        and ("Starting" in r.text.split("<script>")[0] or "Running" in r.text),
         r.text[:400],
     )
     deadline = time.time() + 90

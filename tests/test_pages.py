@@ -4,10 +4,11 @@ from types import SimpleNamespace
 from tornado import web
 
 from n2snassistant.router.connection_handlers import ConnectionsPage
-from n2snassistant.router.handlers import STARTING_SCRIPT, Base
+from n2snassistant.router.handlers import STARTING_SCRIPT, Base, SignIn
 from n2snassistant.router.pages import (
     DEFAULT_TEMPLATE,
     QUOTES,
+    START_FORM_SCRIPT,
     STARTING_BODY,
     landing_public,
     landing_user,
@@ -45,7 +46,7 @@ def test_a_stopped_server_says_so_and_offers_connections():
 
 def test_open_starts_a_stopped_server_only_by_a_form_post():
     html = landing_user("jdoe", "stopped", {}, PROVIDERS)
-    assert '<form method="post" action="/_assistant/signin">' in html
+    assert '<form class="starts" method="post" action="/_assistant/signin">' in html
     assert 'href="/_assistant/open"' not in html
 
 
@@ -225,3 +226,33 @@ def test_the_script_has_the_quotes_and_follows_the_steps():
     assert "at('open')" in STARTING_SCRIPT and "aria-current" in STARTING_SCRIPT
     assert "pending:stop" in STARTING_SCRIPT
     assert ".steps li.done" in DEFAULT_TEMPLATE
+
+
+def test_only_the_forms_that_start_the_server_are_marked():
+    assert 'class="starts"' not in landing_user("jdoe", "running", {}, PROVIDERS)
+    shown = {}
+    handler = SimpleNamespace(page=lambda title, body: shown.update(body=body))
+    for make in (SignIn.start_page, SignIn.signed_out_page):
+        make(handler)
+        assert shown["body"].count('<form class="starts"') == 1
+
+
+def page_script(refresh):
+    out = {}
+    handler = SimpleNamespace(
+        callback_page=False,
+        conf=SimpleNamespace(page_template=DEFAULT_TEMPLATE),
+        set_status=lambda s: None,
+        set_header=lambda k, v: None,
+        finish=lambda html: out.update(html=html),
+    )
+    Base.page(handler, "t", "<p>x</p>", refresh=refresh)
+    return out["html"]
+
+
+def test_every_page_has_the_start_form_script_and_the_waiting_page_both():
+    assert START_FORM_SCRIPT in page_script(False) and STARTING_SCRIPT not in page_script(False)
+    assert START_FORM_SCRIPT in page_script(True) and STARTING_SCRIPT in page_script(True)
+    for text in ("form.starts", "Starting your server; this takes a few seconds.", "aria-live"):
+        assert text in START_FORM_SCRIPT
+    assert "e.persisted" in START_FORM_SCRIPT and "b.disabled = false" in START_FORM_SCRIPT

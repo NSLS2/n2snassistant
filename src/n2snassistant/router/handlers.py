@@ -56,7 +56,15 @@ from tornado.log import app_log
 from ..urls import without_token
 from .hub import BROKER_CALL_TIMEOUT, HOLDER_TIMEOUT, HubError
 from .logs import PathOnlyLogs
-from .pages import QUOTES, STARTING_BODY, landing_public, landing_user, render, server_page
+from .pages import (
+    QUOTES,
+    START_FORM_SCRIPT,
+    STARTING_BODY,
+    landing_public,
+    landing_user,
+    render,
+    server_page,
+)
 from .proxy import WebSocketRelay, proxy_http
 
 SIGNIN_COOKIE = "assistant-signin"
@@ -269,7 +277,7 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
         self.page(
             "Signed out",
             "<p>You signed out of the assistant. Sign in again to use it.</p>"
-            '<div class="actions"><form method="post" action="/_assistant/signin">'
+            '<div class="actions"><form class="starts" method="post" action="/_assistant/signin">'
             f'{hidden if next_url else ""}<button class="button">Sign in again</button></form>'
             '<a class="button alt2" href="/">Start page</a></div>',
         )
@@ -281,7 +289,7 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
         self.page(
             "Your assistant is stopped",
             "<p>Your assistant server is not running.</p>"
-            '<div class="actions"><form method="post" action="/_assistant/signin">'
+            '<div class="actions"><form class="starts" method="post" action="/_assistant/signin">'
             f"{hidden if next_url else ''}"
             '<button class="button reversed">Start the assistant</button></form>'
             '<a class="button alt2" href="/">Start page</a></div>',
@@ -363,7 +371,7 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
         self.set_header("Content-Security-Policy", f"{sandbox}frame-ancestors 'none'")
         self.set_header("X-Frame-Options", "DENY")
         self.set_header("Referrer-Policy", "same-origin")
-        script = STARTING_SCRIPT if refresh else ""
+        script = START_FORM_SCRIPT + (STARTING_SCRIPT if refresh else "")
         if status >= 400:
             body = f'<div class="boxed warn">{body}</div>'
         self.finish(render(self.conf.page_template, title, body, script))
