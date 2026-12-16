@@ -27,12 +27,6 @@ HOP_BY_HOP = {
 # Replies are relayed as they come; this is a ceiling, not a target.
 MAX_BODY = 1 << 31
 
-# The most of an HTML page held back to add the home link to; a larger page is
-# sent as it is, without the link, so one user's page cannot fill the router's memory.
-HOLD_MAX = 8 << 20
-# The same for all pages held at once, by every user: past it, a page goes out
-# as it is.
-HOLD_TOTAL_MAX = 128 << 20
 # Caching headers from upstream are replaced: every reply is "no-store", so
 # nothing the backend sent outlives the session it was sent in.
 CACHE_HEADERS = {"cache-control", "expires", "age", "etag", "last-modified", "pragma"}
@@ -52,53 +46,38 @@ PENDING_MAX = 16 << 20
 # would add more is closed (1013, try again later).
 PENDING_TOTAL_MAX = 256 << 20
 FRAME_COST = 1024
-# Bytes held or unsent now, over all requests and relays of the router, and by
-# user: one user may use twice the per-request limit, so no single user can
-# take the router-wide budget from the others.
-totals = {"held": 0, "pending": 0}
-by_user: dict[str, dict[str, int]] = {"held": {}, "pending": {}}
+# Bytes unsent now, over all relays of the router, and by user: one user may
+# use twice the per-relay limit, so no single user can take the router-wide
+# budget from the others.
+totals = {"pending": 0}
+by_user: dict[str, int] = {}
 
 
-def take(kind: str, user: str, size: int) -> bool:
-    """Count `size` bytes of `kind` for `user`, if both budgets allow it."""
-    if kind == "held":
-        total_max, user_max = HOLD_TOTAL_MAX, 2 * HOLD_MAX
-    else:
-        total_max, user_max = PENDING_TOTAL_MAX, 2 * PENDING_MAX
-    mine = by_user[kind].get(user, 0)
-    if totals[kind] + size > total_max or mine + size > user_max:
+def take(user: str, size: int) -> bool:
+    """Count `size` unsent bytes for `user`, if both budgets allow it."""
+    mine = by_user.get(user, 0)
+    if totals["pending"] + size > PENDING_TOTAL_MAX or mine + size > 2 * PENDING_MAX:
         return False
-    totals[kind] += size
-    by_user[kind][user] = mine + size
+    totals["pending"] += size
+    by_user[user] = mine + size
     return True
 
 
-def give(kind: str, user: str, size: int) -> None:
-    totals[kind] -= size
-    left = by_user[kind].get(user, 0) - size
+def give(user: str, size: int) -> None:
+    totals["pending"] -= size
+    left = by_user.get(user, 0) - size
     if left > 0:
-        by_user[kind][user] = left
+        by_user[user] = left
     else:
-        by_user[kind].pop(user, None)
-
-
-def add_before_body_end(page: bytes, html: bytes) -> bytes:
-    """`html` inserted before the last </body>, or appended when there is none."""
-    at = page.lower().rfind(b"</body>")
-    return page + html if at < 0 else page[:at] + html + page[at:]
+        by_user.pop(user, None)
 
 
 class _Stream:
-    """Collects the backend's status line and headers, relays the body. With
-    `add_html`, an uncompressed HTML reply is held back (up to HOLD_MAX) and sent
-    whole with `add_html` added before </body>; anything else streams as usual."""
+    """Collects the backend's status line and headers, relays the body."""
 
-    def __init__(self, handler: web.RequestHandler, add_html: bytes = b"", cache: bool = False):
+    def __init__(self, handler: web.RequestHandler, cache: bool = False):
         self.handler = handler
-        self.add_html = add_html
         self.cache = cache
-        self.held: list[bytes] | None = None
-        self.held_size = 0
         self.gone = False
         self.started = False
         self.status = 200
@@ -153,20 +132,8 @@ class _Stream:
 
     def body_cb(self, chunk: bytes):
         if not getattr(self, "_headers_sent", False):
-            html = self.headers.get("Content-Type", "").lower().startswith("text/html")
-            plain = self.headers.get("Content-Encoding", "identity").lower() == "identity"
-            if self.add_html and html and plain:
-                self.held = []
             self.flush_headers()
             self._headers_sent = True
-        if self.held is not None:
-            if self.held_size + len(chunk) <= HOLD_MAX and take("held", self.user, len(chunk)):
-                self.held_size += len(chunk)
-                self.held.append(chunk)
-                return None
-            # Too big to hold: what was held goes out as it is, then the rest streams.
-            chunk = b"".join(self.held) + chunk
-            self.release_held()
         self.handler.write(chunk)
         return self._flushed(self.handler.flush())
 
@@ -184,22 +151,8 @@ class _Stream:
 
     @property
     def streaming(self) -> bool:
-        """Data has gone to the browser: a page still held has not."""
-        return getattr(self, "_headers_sent", False) and self.held is None
-
-    @property
-    def user(self) -> str:
-        return getattr(self.handler, "user_name", "")
-
-    def release_held(self):
-        give("held", self.user, self.held_size)
-        self.held_size = 0
-        self.held = None
-
-    def finish_held(self):
-        if self.held is not None:
-            self.handler.write(add_before_body_end(b"".join(self.held), self.add_html))
-            self.release_held()
+        """Data has gone to the browser."""
+        return getattr(self, "_headers_sent", False)
 
 
 def _forward_headers(request: httputil.HTTPServerRequest, token: str):
@@ -241,19 +194,15 @@ async def proxy_http(
     *,
     validate_cert: bool = True,
     timeout: float = 24 * 3600,
-    add_html: bytes = b"",
     cache: bool = False,
 ):
     request = handler.request
     body = request.body
     if not body:
         body = b"" if request.method in ("POST", "PUT", "PATCH") else None
-    stream = _Stream(handler, add_html, cache)
+    stream = _Stream(handler, cache)
     client = SimpleAsyncHTTPClient(force_instance=True, max_body_size=MAX_BODY)
     headers = _forward_headers(request, token)
-    if add_html:
-        # Uncompressed, so the HTML can be changed.
-        headers["Accept-Encoding"] = "identity"
     req = httpclient.HTTPRequest(
         url,
         method=request.method,
@@ -268,10 +217,8 @@ async def proxy_http(
         header_callback=stream.header_cb,
         streaming_callback=stream.body_cb,
     )
-    fetched = False
     try:
         await client.fetch(req, raise_error=False)
-        fetched = True
     except httpclient.HTTPClientError as e:
         if stream.gone:
             # The browser left and the request to the backend was ended on purpose.
@@ -289,12 +236,9 @@ async def proxy_http(
         raise web.HTTPError(502, f"upstream unreachable: {e}") from None
     finally:
         client.close()
-        if not fetched and stream.held is not None:
-            stream.release_held()
     if not getattr(stream, "_headers_sent", False):
         # Empty body: headers were never flushed by body_cb.
         stream.flush_headers()
-    stream.finish_held()
     handler.finish()
 
 
@@ -321,7 +265,7 @@ class WebSocketRelay:
             self.close()
             return
         user = getattr(self.handler, "user_name", "")
-        if not take("pending", user, size):
+        if not take(user, size):
             self.handler.close(code=1013, reason="router busy")
             self.close()
             return
@@ -329,7 +273,7 @@ class WebSocketRelay:
 
         def done():
             self.pending[side] -= size
-            give("pending", user, size)
+            give(user, size)
 
         def sent(fut):
             done()

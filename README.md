@@ -353,17 +353,9 @@ server: nothing in the request names it. Delete needs the scope
 issued before that scope was added gets a 403 and a page that says to sign out
 and in again.
 
-A page load of the web UI gets a small bar (bottom right, `home_link()` in
-`router/handlers.py`): "Signed in as" the user, **Home**, back to the router's
-`/`, and **Connections**, to its `/_assistant/connections`, on the router's own
-host name. The router adds them before
-`</body>` of an uncompressed HTML reply to a top-level page load, and asks
-OpenCode for that reply uncompressed. A page larger than 8 MiB (`HOLD_MAX` in
-`router/proxy.py`), or one that would take the pages held at once past 16 MiB
-for the user or 128 MiB for all users (`HOLD_TOTAL_MAX`), is sent as it is,
-without the buttons, so pages cannot fill the router's memory. Nothing else is
-changed. OpenCode's Content-Security-Policy allows inline styles but no outside
-script, so they are plain links.
+The router relays the web UI's pages unchanged: it adds nothing to them, so
+the way back to the landing page, the Server page and the connections is the
+router's own address.
 
 Nothing from the web UI is kept in the browser's cache: every proxied reply
 goes out with `Cache-Control: no-store` in place of the caching headers

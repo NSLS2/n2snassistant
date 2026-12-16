@@ -27,7 +27,6 @@ from n2snassistant.router.handlers import (
     Reserved,
     ServerPage,
     SignIn,
-    home_link,
     local_path,
     ui_label,
 )
@@ -37,16 +36,15 @@ from n2snassistant.router.proxy import (
     PENDING_MAX,
     WebSocketRelay,
     _Stream,
-    add_before_body_end,
 )
 from n2snassistant.urls import response_header, without_token
 
 
 @pytest.fixture(autouse=True)
 def fresh_totals():
-    """Each test starts with nothing held or unsent router-wide."""
-    proxy.totals.update(held=0, pending=0)
-    proxy.by_user.update(held={}, pending={})
+    """Each test starts with nothing unsent router-wide."""
+    proxy.totals.update(pending=0)
+    proxy.by_user.clear()
 
 
 class FakeHandler:
@@ -96,9 +94,9 @@ class FakeHandler:
         return done
 
 
-async def relay(headers, chunks, add_html=b"<a>home</a>", handler=None):
+async def relay(headers, chunks, handler=None):
     handler = handler or FakeHandler()
-    stream = _Stream(handler, add_html)
+    stream = _Stream(handler)
     stream.header_cb("HTTP/1.1 200 OK\r\n")
     for line in headers:
         stream.header_cb(line + "\r\n")
@@ -106,23 +104,17 @@ async def relay(headers, chunks, add_html=b"<a>home</a>", handler=None):
         waiting = stream.body_cb(chunk)
         if waiting is not None:
             await waiting
-    stream.finish_held()
     return handler.out
 
 
-def test_the_link_goes_before_the_last_body_end_or_at_the_end():
-    assert add_before_body_end(b"<p>x</p></BODY></html>", b"L") == b"<p>x</p>L</BODY></html>"
-    assert add_before_body_end(b"<p>x</p>", b"L") == b"<p>x</p>L"
-
-
-async def test_an_html_page_in_pieces_gets_the_link_once():
+async def test_an_html_page_in_pieces_is_relayed_unchanged():
     out = await relay(["Content-Type: text/html"], [b"<body><p>", b"x</p></bo", b"dy>"])
-    assert out == b"<body><p>x</p><a>home</a></body>"
+    assert out == b"<body><p>x</p></body>"
 
 
-async def test_a_changed_page_cannot_be_reused_from_the_browser_cache():
+async def test_a_page_cannot_be_reused_from_the_browser_cache():
     handler = FakeHandler()
-    stream = _Stream(handler, b"<a>home</a>")
+    stream = _Stream(handler)
     stream.header_cb("HTTP/1.1 200 OK\r\n")
     for line in (
         "Content-Type: text/html",
@@ -131,7 +123,7 @@ async def test_a_changed_page_cannot_be_reused_from_the_browser_cache():
         "Cache-Control: max-age=60",
     ):
         stream.header_cb(line + "\r\n")
-    assert stream.body_cb(b"<body></body>") is None
+    await stream.body_cb(b"<body></body>")
     assert "ETag" not in handler.headers and "Last-Modified" not in handler.headers
     assert handler.headers["Cache-Control"] == "no-store"
 
@@ -254,28 +246,6 @@ async def test_other_replies_stream_unchanged():
     assert await relay(["Content-Type: application/json"], [b"{}"]) == b"{}"
     gz = await relay(["Content-Type: text/html", "Content-Encoding: gzip"], [b"\x1f\x8b"])
     assert gz == b"\x1f\x8b"
-    page = await relay(["Content-Type: text/html"], [b"<body></body>"], add_html=b"")
-    assert page == b"<body></body>"
-
-
-async def test_a_page_over_the_limit_is_sent_whole_without_the_link(monkeypatch):
-    monkeypatch.setattr(proxy, "HOLD_MAX", 10)
-    handler = FakeHandler()
-    stream = _Stream(handler, b"<a>home</a>")
-    stream.header_cb("HTTP/1.1 200 OK\r\n")
-    stream.header_cb("Content-Type: text/html\r\n")
-    assert stream.body_cb(b"<body>1234") is None and handler.out == b""
-    await stream.body_cb(b"56</body>")
-    assert handler.out == b"<body>123456</body>" and stream.held is None
-    await stream.body_cb(b"more")
-    stream.finish_held()
-    assert handler.out == b"<body>123456</body>more"
-
-
-async def test_a_page_at_the_limit_still_gets_the_link(monkeypatch):
-    monkeypatch.setattr(proxy, "HOLD_MAX", 13)
-    out = await relay(["Content-Type: text/html"], [b"<body>", b"</body>"])
-    assert out == b"<body><a>home</a></body>"
 
 
 async def test_the_backend_is_read_no_faster_than_the_browser_takes_the_data():
@@ -297,14 +267,6 @@ async def test_a_browser_that_has_gone_ends_the_request_to_the_backend():
     stream.header_cb("HTTP/1.1 200 OK\r\n")
     with pytest.raises(httputil.HTTPInputError):
         await stream.body_cb(b"x")
-
-
-def test_the_home_link_is_a_plain_link_to_the_routers_own_host_name():
-    link = home_link("https://assistant.example.org", "j<doe>")
-    assert b"Signed in as j&lt;doe&gt;" in link
-    assert b'href="https://assistant.example.org/"' in link and b"<script" not in link
-    assert b'">Home</a>' in link
-    assert b'href="https://assistant.example.org/_assistant/connections"' in link
 
 
 @pytest.fixture
@@ -496,34 +458,12 @@ async def test_one_user_has_only_a_share_of_the_websocket_budget():
     assert other.closed is None
 
 
-async def test_one_user_has_only_a_share_of_the_held_pages(monkeypatch):
-    monkeypatch.setattr(proxy, "HOLD_MAX", 13)  # a share of 26
-    handler = FakeHandler()
-    handler.user_name = "jdoe"
-    proxy.by_user["held"]["jdoe"] = 21
-    proxy.totals["held"] = 21
-    page = await relay(["Content-Type: text/html"], [b"<body>", b"</body>"], handler=handler)
-    assert page == b"<body></body>"
-    assert await relay(["Content-Type: text/html"], [b"<body>", b"</body>"]) == (
-        b"<body><a>home</a></body>"
-    )
-
-
 def test_a_304_from_upstream_is_not_passed_on():
     handler = FakeHandler()
     stream = _Stream(handler)
     stream.header_cb("HTTP/1.1 304 Not Modified\r\n")
     stream.flush_headers()
     assert handler.status == 502
-
-
-async def test_all_held_pages_together_have_a_budget(monkeypatch):
-    monkeypatch.setattr(proxy, "HOLD_TOTAL_MAX", 20)
-    first = await relay(["Content-Type: text/html"], [b"<body>", b"</body>"])
-    assert first == b"<body><a>home</a></body>" and proxy.totals["held"] == 0
-    proxy.totals["held"] = 15  # other pages held at the same time
-    busy = await relay(["Content-Type: text/html"], [b"<body>", b"</body>"])
-    assert busy == b"<body></body>"
 
 
 async def test_a_large_single_websocket_message_still_passes():
@@ -1226,22 +1166,6 @@ async def test_a_backend_that_is_not_there_is_answered_502():
         await proxy.proxy_http(handler, f"http://127.0.0.1:{port}/", "t")
     assert e.value.status_code == 502
     assert not handler.closed
-
-
-async def test_a_page_still_held_when_the_backend_fails_is_answered_502():
-    server, url = await serve_raw(
-        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 100\r\n\r\n<body>"
-    )
-    handler = FakeHandler()
-    try:
-        with pytest.raises(web.HTTPError) as e:
-            await proxy.proxy_http(handler, url, "t", add_html=b"<a>home</a>")
-    finally:
-        server.close()
-    # Nothing went to the browser yet, so Tornado can still send its own error.
-    assert e.value.status_code == 502
-    assert handler.out == b"" and not handler.closed
-    assert proxy.totals["held"] == 0
 
 
 def test_each_user_has_a_host_name_of_their_own_that_names_nobody():

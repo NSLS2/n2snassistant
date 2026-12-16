@@ -280,10 +280,8 @@ def main() -> int:
     r = s.get(UI + "/", allow_redirects=False)
     check("the web UI on its own host name", "fake opencode web ui" in r.text, r.text[:200])
     check(
-        "... with the links back to the router's pages on their host name",
-        f'<a id="n2sn-home" href="{ROUTER}/"' in r.text
-        and f"Signed in as {USER}<" in r.text
-        and f'href="{ROUTER}/_assistant/connections"' in r.text,
+        "... relayed unchanged, with no bar added",
+        "n2sn-" not in r.text and "Signed in as" not in r.text,
         r.text[-400:],
     )
     check(

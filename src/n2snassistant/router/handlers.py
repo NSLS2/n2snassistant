@@ -127,31 +127,6 @@ def host_label(request) -> str:
     return request.host_name.split(".", 1)[0]
 
 
-def home_link(public_url: str, user: str) -> bytes:
-    """Added to the web UI's page: whose session it is, and links back to the
-    router's own pages, on their host name (the landing page, where the
-    profile is changed, and the connections page).
-    OpenCode's Content-Security-Policy allows inline styles and no outside
-    script, so they are plain links."""
-    return (
-        b"<style>#n2sn-links{position:fixed;right:12px;bottom:12px;z-index:2147483647;"
-        b"display:flex;gap:8px}"
-        b"#n2sn-links a{padding:6px 12px;font:600 13px system-ui,sans-serif;color:#fff;"
-        b"background:#0b5ea8;border:1px solid #fff3;border-radius:6px;"
-        b"box-shadow:0 2px 6px #0006;text-decoration:none}"
-        b"#n2sn-links a:hover{background:#094a85}"
-        b"#n2sn-user{padding:6px 10px;font:13px system-ui,sans-serif;color:#fff;"
-        b"background:#000a;border-radius:6px}</style>"
-        b'<div id="n2sn-links">'
-        b'<span id="n2sn-user">Signed in as ' + xhtml_escape(user).encode() + b"</span>"
-        b'<a id="n2sn-home" href="' + xhtml_escape(public_url + "/").encode() + b'" '
-        b'target="_top" title="Change profile, server">Home</a>'
-        b'<a id="n2sn-connections" href="'
-        + xhtml_escape(public_url + "/_assistant/connections").encode()
-        + b'" target="_top" title="GitHub, Slack, Microsoft 365">Connections</a></div>'
-    )
-
-
 def same_origin(request) -> bool:
     """Whether a request comes from a page of its own origin: the browser's
     Fetch Metadata, else the Origin or Referer header. Without any of them (a
@@ -1216,8 +1191,6 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
             validate_cert=self.conf.validate_cert,
             timeout=ASSET_TIMEOUT if self.is_asset else 24 * 3600,
             cache=self.is_asset,
-            # A page load of the web UI gets the way back to the router's pages.
-            add_html=home_link(self.conf.public_url, self.user_name) if page_load else b"",
         )
 
     def select_subprotocol(self, subprotocols):
