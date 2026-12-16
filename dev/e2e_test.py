@@ -767,6 +767,11 @@ def main() -> int:
         r.status_code == 200 and "Connect GitHub" in r.text,
         f"{r.status_code} {r.text[:200]}",
     )
+    check(
+        "the connections page offers Home, then Open the assistant",
+        0 <= r.text.find(">Home</a>") < r.text.find(">Open the assistant</a>"),
+        r.text[-600:],
+    )
     check("github token file starts empty", gh_file.read_text() == "", gh_file.read_text()[:20])
     r = s.post(connect_url, headers={**form, "Sec-Fetch-Site": "cross-site"}, allow_redirects=False)
     check("cross-site connect refused", r.status_code == 403, r.status_code)

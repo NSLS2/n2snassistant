@@ -116,9 +116,8 @@ class ConnectionsPage(ConnectionBase):
             "<p>Connect your own accounts so the assistant can read them for you. Each "
             "connection is optional, read only, and yours alone.</p>"
             + "".join(sections)
-            + '<div class="actions"><a class="button reversed" href="/_assistant/open">'
-            "Open the assistant</a>"
-            '<a class="button" href="/">Home</a></div>',
+            + '<div class="actions"><a class="button" href="/">Home</a>'
+            '<a class="button reversed" href="/_assistant/open">Open the assistant</a></div>',
         )
 
     @staticmethod
