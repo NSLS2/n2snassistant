@@ -128,16 +128,7 @@ class StatusHandler(_AssistantAPI):
             "default_path": shown(self.assistant.site_cwd),
             "note": note or self.assistant.cwd_note,
             "choices": [
-                {
-                    "name": p.name,
-                    "path": shown(p.path),
-                    "ro": p.ro,
-                    "rw": p.rw,
-                    "publish": p.publish,
-                    "host_port": p.host_port,
-                    "refused": p.refused,
-                }
-                for p in profiles
+                {"name": p.name, "path": shown(p.path), "refused": p.refused} for p in profiles
             ],
         }
         self.finish(json.dumps(reply))

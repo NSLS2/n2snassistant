@@ -130,8 +130,8 @@ def main() -> int:
         r.status_code == 200
         and "E2E site" in r.text
         and "/_assistant/signin" in r.text
-        and "GitHub" in r.text
-        and "Microsoft 365" in r.text,
+        and "OpenCode, an AI coding assistant, in your browser." in r.text
+        and "GitHub" not in r.text,
         f"{r.status_code} {r.text[:200]}",
     )
     r = s.get(ROUTER + "/_assistant/static/site.css", allow_redirects=False)
@@ -169,7 +169,7 @@ def main() -> int:
     check(
         "a page load does not start the server: a Start button instead",
         "Your assistant is stopped" in r.text
-        and '<form method="post" action="/_assistant/signin">' in r.text,
+        and '<form class="starts" method="post" action="/_assistant/signin">' in r.text,
         r.text[:300],
     )
     start = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "same-origin", "Accept": "text/html"}
@@ -182,7 +182,7 @@ def main() -> int:
     )
     check("a cross-site Start is refused", r.status_code == 403, r.status_code)
     r = s.post(ROUTER + "/_assistant/signin", data={"next": ""}, headers=start)
-    check("starting page", "Starting your assistant" in r.text, r.text[:300])
+    check("starting page", "Starting your assistant" in r.text.split("<script>")[0], r.text[:300])
     check(
         "the starting page has the icon, the steps and the status line, and nothing moves",
         'class="starting-icon"' in r.text
@@ -280,10 +280,8 @@ def main() -> int:
     r = s.get(UI + "/", allow_redirects=False)
     check("the web UI on its own host name", "fake opencode web ui" in r.text, r.text[:200])
     check(
-        "... with the links back to the router's pages on their host name",
-        f'<a id="n2sn-home" href="{ROUTER}/"' in r.text
-        and f"Signed in as {USER}<" in r.text
-        and f'href="{ROUTER}/_assistant/connections"' in r.text,
+        "... relayed unchanged, with no bar added",
+        "n2sn-" not in r.text and "Signed in as" not in r.text,
         r.text[-400:],
     )
     check(
@@ -623,8 +621,9 @@ def main() -> int:
         "a stopped server: the landing page says so and does not start it",
         r.status_code == 200
         and "Stopped" in r.text
-        and "Starting" not in r.text
-        and '<form method="post" action="/_assistant/signin">' in r.text,
+        and "Starting" not in r.text.split("<script>")[0]
+        and '<form class="starts" method="post" action="/_assistant/signin">' in r.text
+        and "Starting your server; this takes a few seconds." in r.text,
         r.text[:300],
     )
     r = open_leg(s)
@@ -693,7 +692,7 @@ def main() -> int:
         and '<option value="projects" selected>projects (~/Projects)</option>' in r.text
         and '<option value="assistant">assistant (~/assistant)</option>' in r.text
         and '<option value="default">default (~/assistant)</option>' in r.text
-        and "Also mounted read-only: ~/data" in r.text
+        and "~/data" not in r.text
         and "Profile keys was refused: ~/.ssh is inside a dot-directory" in r.text,
         r.text[-1500:],
     )
@@ -766,6 +765,11 @@ def main() -> int:
         "github page offers to connect",
         r.status_code == 200 and "Connect GitHub" in r.text,
         f"{r.status_code} {r.text[:200]}",
+    )
+    check(
+        "the connections page offers Home, then Open the assistant",
+        0 <= r.text.find(">Home</a>") < r.text.find(">Open the assistant</a>"),
+        r.text[-600:],
     )
     check("github token file starts empty", gh_file.read_text() == "", gh_file.read_text()[:20])
     r = s.post(connect_url, headers={**form, "Sec-Fetch-Site": "cross-site"}, allow_redirects=False)
@@ -1211,7 +1215,7 @@ def main() -> int:
         "Start on the Server page goes back to the page",
         r.url == ROUTER + "/_assistant/server"
         and r.status_code == 200
-        and ("Starting" in r.text or "Running" in r.text),
+        and ("Starting" in r.text.split("<script>")[0] or "Running" in r.text),
         r.text[:400],
     )
     deadline = time.time() + 90

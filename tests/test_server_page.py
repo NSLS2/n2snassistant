@@ -38,6 +38,7 @@ def test_a_stopped_server_can_be_started_or_deleted_and_no_server_only_started()
     assert actions(server_page("stopped", SERVER, NOW)) == ["start", "delete"]
     html = server_page("stopped", {}, NOW)
     assert actions(html) == ["start"] and "No server" in html and "Last activity" not in html
+    assert html.count('<form class="starts"') == 1 and 'value="start"' in html
 
 
 def test_times_are_eastern_with_the_zone_and_summer_time():

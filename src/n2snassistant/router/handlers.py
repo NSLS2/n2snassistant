@@ -56,7 +56,15 @@ from tornado.log import app_log
 from ..urls import without_token
 from .hub import BROKER_CALL_TIMEOUT, HOLDER_TIMEOUT, HubError
 from .logs import PathOnlyLogs
-from .pages import QUOTES, STARTING_BODY, landing_public, landing_user, render, server_page
+from .pages import (
+    QUOTES,
+    START_FORM_SCRIPT,
+    STARTING_BODY,
+    landing_public,
+    landing_user,
+    render,
+    server_page,
+)
 from .proxy import WebSocketRelay, proxy_http
 
 SIGNIN_COOKIE = "assistant-signin"
@@ -117,31 +125,6 @@ def host_label(request) -> str:
     """The first label of the request's host name (the router serves the web UI
     only on <label>.<the --ui-url host name>)."""
     return request.host_name.split(".", 1)[0]
-
-
-def home_link(public_url: str, user: str) -> bytes:
-    """Added to the web UI's page: whose session it is, and links back to the
-    router's own pages, on their host name (the landing page, where the
-    profile is changed, and the connections page).
-    OpenCode's Content-Security-Policy allows inline styles and no outside
-    script, so they are plain links."""
-    return (
-        b"<style>#n2sn-links{position:fixed;right:12px;bottom:12px;z-index:2147483647;"
-        b"display:flex;gap:8px}"
-        b"#n2sn-links a{padding:6px 12px;font:600 13px system-ui,sans-serif;color:#fff;"
-        b"background:#0b5ea8;border:1px solid #fff3;border-radius:6px;"
-        b"box-shadow:0 2px 6px #0006;text-decoration:none}"
-        b"#n2sn-links a:hover{background:#094a85}"
-        b"#n2sn-user{padding:6px 10px;font:13px system-ui,sans-serif;color:#fff;"
-        b"background:#000a;border-radius:6px}</style>"
-        b'<div id="n2sn-links">'
-        b'<span id="n2sn-user">Signed in as ' + xhtml_escape(user).encode() + b"</span>"
-        b'<a id="n2sn-home" href="' + xhtml_escape(public_url + "/").encode() + b'" '
-        b'target="_top" title="Change profile, server">Home</a>'
-        b'<a id="n2sn-connections" href="'
-        + xhtml_escape(public_url + "/_assistant/connections").encode()
-        + b'" target="_top" title="GitHub, Slack, Microsoft 365">Connections</a></div>'
-    )
 
 
 def same_origin(request) -> bool:
@@ -269,7 +252,7 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
         self.page(
             "Signed out",
             "<p>You signed out of the assistant. Sign in again to use it.</p>"
-            '<div class="actions"><form method="post" action="/_assistant/signin">'
+            '<div class="actions"><form class="starts" method="post" action="/_assistant/signin">'
             f'{hidden if next_url else ""}<button class="button">Sign in again</button></form>'
             '<a class="button alt2" href="/">Start page</a></div>',
         )
@@ -281,7 +264,7 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
         self.page(
             "Your assistant is stopped",
             "<p>Your assistant server is not running.</p>"
-            '<div class="actions"><form method="post" action="/_assistant/signin">'
+            '<div class="actions"><form class="starts" method="post" action="/_assistant/signin">'
             f"{hidden if next_url else ''}"
             '<button class="button reversed">Start the assistant</button></form>'
             '<a class="button alt2" href="/">Start page</a></div>',
@@ -363,7 +346,7 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
         self.set_header("Content-Security-Policy", f"{sandbox}frame-ancestors 'none'")
         self.set_header("X-Frame-Options", "DENY")
         self.set_header("Referrer-Policy", "same-origin")
-        script = STARTING_SCRIPT if refresh else ""
+        script = START_FORM_SCRIPT + (STARTING_SCRIPT if refresh else "")
         if status >= 400:
             body = f'<div class="boxed warn">{body}</div>'
         self.finish(render(self.conf.page_template, title, body, script))
@@ -895,7 +878,7 @@ class Landing(Base):
             raise web.HTTPError(403, "not a service worker")
         if self.current_user is None:
             if self.is_landing():
-                return self.page("NSLS-II Assistant", landing_public(self.settings["connections"]))
+                return self.page("NSLS-II Assistant", landing_public())
             if self.is_navigation():
                 self.redirect(self.get_login_url())
                 return
@@ -1208,8 +1191,6 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
             validate_cert=self.conf.validate_cert,
             timeout=ASSET_TIMEOUT if self.is_asset else 24 * 3600,
             cache=self.is_asset,
-            # A page load of the web UI gets the way back to the router's pages.
-            add_html=home_link(self.conf.public_url, self.user_name) if page_load else b"",
         )
 
     def select_subprotocol(self, subprotocols):

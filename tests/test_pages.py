@@ -4,10 +4,11 @@ from types import SimpleNamespace
 from tornado import web
 
 from n2snassistant.router.connection_handlers import ConnectionsPage
-from n2snassistant.router.handlers import STARTING_SCRIPT, Base
+from n2snassistant.router.handlers import STARTING_SCRIPT, Base, SignIn
 from n2snassistant.router.pages import (
     DEFAULT_TEMPLATE,
     QUOTES,
+    START_FORM_SCRIPT,
     STARTING_BODY,
     landing_public,
     landing_user,
@@ -30,12 +31,16 @@ def test_the_built_in_template_has_the_markers_and_the_icons():
     assert "%%" not in out and "<h1>Title</h1><p>body</p>" in out and "/icons/prod/" in out
 
 
-def test_the_public_landing_page_names_the_connections_and_offers_sign_in():
-    html = landing_public(PROVIDERS)
+def test_the_public_landing_page_is_one_line_and_sign_in():
+    html = landing_public()
     # Sign in ends on the landing page (/_assistant/signin), not in the web UI.
-    assert "GitHub and Microsoft 365" in html and 'href="/_assistant/signin"' in html
-    assert "/_assistant/open" not in html
-    assert "connections" not in landing_public({}).lower()
+    assert html == (
+        "<p>OpenCode, an AI coding assistant, in your browser.</p>"
+        '<div class="actions"><a class="button reversed" href="/_assistant/signin">'
+        "Sign in</a></div>"
+    )
+    for gone in ("sandbox", "JupyterHub", "Entra", "connections", "Policy"):
+        assert gone.lower() not in html.lower()
 
 
 def test_a_stopped_server_says_so_and_offers_connections():
@@ -45,7 +50,7 @@ def test_a_stopped_server_says_so_and_offers_connections():
 
 def test_open_starts_a_stopped_server_only_by_a_form_post():
     html = landing_user("jdoe", "stopped", {}, PROVIDERS)
-    assert '<form method="post" action="/_assistant/signin">' in html
+    assert '<form class="starts" method="post" action="/_assistant/signin">' in html
     assert 'href="/_assistant/open"' not in html
 
 
@@ -73,16 +78,8 @@ def row(project):
     return landing_user("j", "running", {"project_dir": project}, {})
 
 
-def profile(name, path, refused="", ro=(), rw=(), publish=(), host_port=()):
-    return {
-        "name": name,
-        "path": path,
-        "ro": list(ro),
-        "rw": list(rw),
-        "publish": list(publish),
-        "host_port": list(host_port),
-        "refused": refused,
-    }
+def profile(name, path, refused="", **extra):
+    return {"name": name, "path": path, "refused": refused, **extra}
 
 
 def test_a_server_from_before_profiles_shows_its_directory_and_no_switch():
@@ -161,7 +158,8 @@ def test_no_profile_shows_the_directory_and_a_refused_profile_is_noted():
     assert "<select" not in bad
 
 
-def test_one_profile_is_plain_text_with_its_mounts_and_ports():
+def test_one_profile_is_plain_text_without_its_mounts_and_ports():
+    # An older server still sends the mounts and ports; the page leaves them out.
     html = row(
         {
             "profile": "xpd",
@@ -180,10 +178,8 @@ def test_one_profile_is_plain_text_with_its_mounts_and_ports():
         }
     )
     assert '<div class="project">xpd (~/xpd)' in html and "<select" not in html
-    assert "Also mounted read-only: ~/reference, ~/a" in html
-    assert "Also mounted read-write: ~/s" in html
-    assert "Ports published from the sandbox: 8888, 9000:8000" in html
-    assert "Ports of this node opened into the sandbox: 5432:15432" in html
+    for gone in ("~/reference", "~/s", "8888", "5432", "Also mounted", "Ports"):
+        assert gone not in html
 
 
 def test_several_profiles_offer_a_switch_with_the_current_one_selected():
@@ -234,3 +230,33 @@ def test_the_script_has_the_quotes_and_follows_the_steps():
     assert "at('open')" in STARTING_SCRIPT and "aria-current" in STARTING_SCRIPT
     assert "pending:stop" in STARTING_SCRIPT
     assert ".steps li.done" in DEFAULT_TEMPLATE
+
+
+def test_only_the_forms_that_start_the_server_are_marked():
+    assert 'class="starts"' not in landing_user("jdoe", "running", {}, PROVIDERS)
+    shown = {}
+    handler = SimpleNamespace(page=lambda title, body: shown.update(body=body))
+    for make in (SignIn.start_page, SignIn.signed_out_page):
+        make(handler)
+        assert shown["body"].count('<form class="starts"') == 1
+
+
+def page_script(refresh):
+    out = {}
+    handler = SimpleNamespace(
+        callback_page=False,
+        conf=SimpleNamespace(page_template=DEFAULT_TEMPLATE),
+        set_status=lambda s: None,
+        set_header=lambda k, v: None,
+        finish=lambda html: out.update(html=html),
+    )
+    Base.page(handler, "t", "<p>x</p>", refresh=refresh)
+    return out["html"]
+
+
+def test_every_page_has_the_start_form_script_and_the_waiting_page_both():
+    assert START_FORM_SCRIPT in page_script(False) and STARTING_SCRIPT not in page_script(False)
+    assert START_FORM_SCRIPT in page_script(True) and STARTING_SCRIPT in page_script(True)
+    for text in ("form.starts", "Starting your server; this takes a few seconds.", "aria-live"):
+        assert text in START_FORM_SCRIPT
+    assert "e.persisted" in START_FORM_SCRIPT and "b.disabled = false" in START_FORM_SCRIPT

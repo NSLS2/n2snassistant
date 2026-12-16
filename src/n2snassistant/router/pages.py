@@ -105,6 +105,47 @@ table.status th { background: #eaeaea; }
 <body><h1>%%TITLE%%</h1>%%BODY%%%%SCRIPT%%</body></html>
 """.replace("</style>", STARTING_CSS + "</style>")
 
+# On every page: a form that starts the server (class "starts") waits for the
+# Hub to answer, a few seconds with the old page unchanged, so its button says
+# what is happening. Without the script the form works as before.
+START_FORM_SCRIPT = """
+<script>
+(function () {
+  var forms = document.querySelectorAll('form.starts');
+  if (!forms.length) { return; }
+  var note = document.createElement('p');
+  note.className = 'start-note';
+  note.setAttribute('role', 'status');
+  note.setAttribute('aria-live', 'polite');
+  var actions = forms[0].closest('.actions') || forms[0];
+  actions.parentNode.insertBefore(note, actions.nextSibling);
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (e.defaultPrevented || !form.classList.contains('starts')) { return; }
+    var b = form.querySelector('button');
+    if (b) {
+      b.setAttribute('data-label', b.textContent);
+      b.disabled = true;
+      b.textContent = 'Starting your assistant\u2026';
+    }
+    note.textContent = 'Starting your server; this takes a few seconds.';
+  });
+  // Back from the next page shows this one from the cache: the button again.
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) { return; }
+    forms.forEach(function (form) {
+      var b = form.querySelector('button');
+      if (b && b.hasAttribute('data-label')) {
+        b.textContent = b.getAttribute('data-label');
+        b.disabled = false;
+      }
+    });
+    note.textContent = '';
+  });
+})();
+</script>
+"""
+
 MARKERS = re.compile(r"%%(TITLE|BODY|SCRIPT)%%")
 
 
@@ -132,23 +173,9 @@ STATE_TEXT = {
 }
 
 
-def landing_public(providers: dict) -> str:
-    names = [xhtml_escape(p.title) for p in providers.values()]
-    titles = " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
-    optional = (
-        f"<li>Optional, read-only connections to your own {titles}, which you "
-        "switch on and off yourself.</li>"
-        if providers
-        else ""
-    )
+def landing_public() -> str:
     return (
-        "<p>OpenCode, an AI coding assistant, in your browser. It runs in a sandbox on the "
-        "NSLS-II cluster, as your own user.</p>"
-        "<ul><li>You sign in with your BNL account through JupyterHub, then with Microsoft "
-        "Entra ID for the AI gateway.</li>"
-        f"{optional}"
-        "<li>Access is limited to the groups and people NSLS-II has enabled. Its use "
-        "follows the NSLS-II AI Coding Assistant Policy.</li></ul>"
+        "<p>OpenCode, an AI coding assistant, in your browser.</p>"
         f'<div class="actions">{button("Sign in", "/_assistant/signin", "reversed")}</div>'
     )
 
@@ -168,20 +195,9 @@ def project_row(project: dict) -> str:
     if default_path:
         usable["default"] = {"path": default_path}
     current = project["profile"] or ("default" if default_path else "")
-    mine = usable.get(current, {})
     notes = "".join(
         f"<small>{xhtml_escape(text)}</small>"
         for text in [
-            *(
-                f"{what}: {', '.join(mine[key])}"
-                for key, what in (
-                    ("ro", "Also mounted read-only"),
-                    ("rw", "Also mounted read-write"),
-                    ("publish", "Ports published from the sandbox"),
-                    ("host_port", "Ports of this node opened into the sandbox"),
-                )
-                if mine.get(key)
-            ),
             project.get("note"),
             *(f"Profile {c['name']} was refused: {c['refused']}" for c in choices if c["refused"]),
             "Add profiles in ~/.config/n2snassistant.json." if list(usable) == ["default"] else "",
@@ -225,7 +241,7 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
     if state == "stopped":
         # Starting the server is the user's own same-origin POST, never a page load.
         buttons = (
-            '<form method="post" action="/_assistant/signin">'
+            '<form class="starts" method="post" action="/_assistant/signin">'
             '<input type="hidden" name="next" value="/">'
             '<button class="button reversed">Open the assistant</button></form>'
         )
@@ -264,8 +280,9 @@ def when(iso: str | None, now: datetime) -> str:
 
 def action(name: str, label: str, kind: str = "", confirm: str = "") -> str:
     check = f" onsubmit=\"return confirm('{confirm}')\"" if confirm else ""
+    starts = ' class="starts"' if name == "start" else ""
     return (
-        f'<form method="post" action="/_assistant/server"{check}>'
+        f'<form{starts} method="post" action="/_assistant/server"{check}>'
         f'<input type="hidden" name="action" value="{name}">'
         f'<button class="button {kind}">{label}</button></form>'
     )

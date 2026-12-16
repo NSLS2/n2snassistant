@@ -330,6 +330,13 @@ server stopped and shows a **Start the assistant** button instead, which posts
 to `/_assistant/signin` with the page to go on to. While the server is stopped,
 the landing page's **Open the assistant** is that form, so the usual way in is
 one click as before. The POST also counts as Sign in again after Sign out.
+The Hub answers a start only when the spawn has finished, a few seconds later,
+so a small page script (`START_FORM_SCRIPT` in `router/pages.py`, on every
+page) disables the button of each form that can start the server (class
+`starts`: the landing page, **Start the assistant**, **Sign in again** and the
+Server page's **Start**), changes its label to "Starting your assistant…" and
+says so in a status line; Back to the page restores it. Without the script the
+forms work the same.
 
 ### The Server page
 
@@ -346,17 +353,9 @@ server: nothing in the request names it. Delete needs the scope
 issued before that scope was added gets a 403 and a page that says to sign out
 and in again.
 
-A page load of the web UI gets a small bar (bottom right, `home_link()` in
-`router/handlers.py`): "Signed in as" the user, **Home**, back to the router's
-`/`, and **Connections**, to its `/_assistant/connections`, on the router's own
-host name. The router adds them before
-`</body>` of an uncompressed HTML reply to a top-level page load, and asks
-OpenCode for that reply uncompressed. A page larger than 8 MiB (`HOLD_MAX` in
-`router/proxy.py`), or one that would take the pages held at once past 16 MiB
-for the user or 128 MiB for all users (`HOLD_TOTAL_MAX`), is sent as it is,
-without the buttons, so pages cannot fill the router's memory. Nothing else is
-changed. OpenCode's Content-Security-Policy allows inline styles but no outside
-script, so they are plain links.
+The router relays the web UI's pages unchanged: it adds nothing to them, so
+the way back to the landing page, the Server page and the connections is the
+router's own address.
 
 Nothing from the web UI is kept in the browser's cache: every proxied reply
 goes out with `Cache-Control: no-store` in place of the caching headers
@@ -465,8 +464,8 @@ server in the sandbox, reachable on that node at the user's own address
 `127.H1.H2.1:PORT`, the one OpenCode's web server is on (not from the user's
 browser, and not from other nodes); a `host_port` port is the node's
 `127.0.0.1:PORT`, reachable in the sandbox at `127.0.0.1:SANDBOXPORT`. The
-extension only checks that each is a list of strings or numbers and shows them;
-a port the launcher refuses stops the sandbox from starting.
+extension only checks that each is a list of strings or numbers; a port the
+launcher refuses stops the sandbox from starting.
 
 Here, `dir` must be an existing directory inside the user's home, given by
 its real path (one reached through a symlink, or with a `..` in it, is
@@ -490,8 +489,8 @@ keep the file's order. A new server starts with the first usable profile; with
 none the site's `opencode_cwd` is used with no profile, and a broken file is
 reported on the landing page.
 
-The landing page's "Profile" row shows the profile, its directory, its extra
-paths and its ports, as a drop-down and a **Switch** button. The drop-down
+The landing page's "Profile" row shows the profile and its directory, as a
+drop-down and a **Switch** button (not its extra paths or ports). The drop-down
 always has `default`, the site's `opencode_cwd` with no extra paths or ports
 (so no profile may be called `default`), even with no settings file. A server
 from before profiles (0.0.20 and older) shows only its directory and asks for
