@@ -738,17 +738,22 @@ class ServerPage(Base):
             else:
                 raise web.HTTPError(400, "unknown action")
         except HubError as e:
+            sign_out = "/_assistant/logout"
             if e.status == 403:
+                # Access granted after the Hub sign-in reaches the Hub only at
+                # the next Hub sign-in; signing out of the assistant keeps it.
+                sign_out = self.conf.hub_url.rstrip("/") + "/hub/logout"
                 detail = (
-                    "JupyterHub did not allow this. If the assistant was updated "
-                    "since you signed in, sign out and in again, then try once more."
+                    "JupyterHub did not allow this. Please sign out of JupyterHub and "
+                    "sign in again, then try once more. If that does not help, ask "
+                    "your support team for help."
                 )
             else:
                 detail = f"JupyterHub refused: {xhtml_escape(e.message)}"
             return self.page(
                 "Server not changed",
                 f"<p>{detail}</p><p><a class='button' href='/_assistant/server'>Back</a>"
-                "<a class='button alt2' href='/_assistant/logout'>Sign out</a></p>",
+                f"<a class='button alt2' href='{xhtml_escape(sign_out)}'>Sign out</a></p>",
                 e.status if e.status in (400, 403) else 502,
             )
         self.redirect("/_assistant/server")

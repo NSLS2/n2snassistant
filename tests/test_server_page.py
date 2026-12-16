@@ -112,7 +112,7 @@ def post(what, error=None):
         user_name="jdoe",
         user_token="t",
         hub=FakeHub(error),
-        conf=SimpleNamespace(spawn_options={"profile": "p"}),
+        conf=SimpleNamespace(spawn_options={"profile": "p"}, hub_url="https://hub.example.org/"),
         settings={"signin_cache": {("jdoe", "a"): 1, ("other", "a"): 1}},
         get_body_argument=lambda name, default="": what,
         redirect=lambda url: shown.update(redirect=url),
@@ -142,7 +142,8 @@ async def test_an_unknown_action_is_refused():
 async def test_a_delete_without_the_scope_says_to_sign_in_again():
     handler, shown = post("delete", HubError(403, "Action is not authorized"))
     await ServerPage.post(handler)
-    assert shown["code"] == 403 and "sign out and in again" in shown["body"]
+    assert shown["code"] == 403 and "sign out of JupyterHub" in shown["body"]
+    assert "href='https://hub.example.org/hub/logout'" in shown["body"]
 
 
 def test_a_cross_site_post_is_refused():
