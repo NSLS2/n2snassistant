@@ -358,6 +358,18 @@ async def test_no_start_without_the_check_since_the_last_stop():
     assert e.value.status_code == 503
 
 
+def test_the_launcher_starts_python_isolated():
+    # Python finds the module before launch removes the Hub credentials: only
+    # in the installed packages, not in the working directory.
+    handler = object.__new__(OpenCodeProxyHandler)
+    handler.state = {"may_start": True, "port": 4000}
+    handler.assistant = SimpleNamespace(
+        opencode_profile=None, opencode_cwd="/p", launcher=["bwopencode2"]
+    )
+    cmd = OpenCodeProxyHandler.get_cmd(handler)
+    assert cmd[1:4] == ["-I", "-m", "n2snassistant.server.launch"]
+
+
 async def test_a_dead_handle_is_killed_before_it_is_dropped(monkeypatch):
     killed = []
 
