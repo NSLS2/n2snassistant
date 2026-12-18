@@ -17,6 +17,9 @@ from n2snassistant.router import proxy
 from n2snassistant.router.app import log_request
 from n2snassistant.router.connection_handlers import Callback
 from n2snassistant.router.handlers import (
+    TOUCH_FIX,
+    TOUCH_FIX_TAG,
+    TOUCH_QUERY,
     Base,
     Enter,
     EntraCallback,
@@ -1243,3 +1246,123 @@ def test_a_new_hand_off_replaces_the_browsers_own_session():
     ticket = {"good": ("jdoe", "t", "/", time.monotonic() + 60, bind, time.time())}
     sent = enter_handler("good", b"n0nce", ticket, sessions=sessions, earlier=b"mine")
     assert set(sessions) == {"other", sent["value"]}
+
+
+# The router's script for OpenCode's touch composer bar: added to a web UI page
+# load before OpenCode's own scripts, and nothing else changed.
+
+TOUCH_PAGE = (
+    b"<!doctype html><html><head><meta charset=utf-8>"
+    b'<script id="oc-theme-preload-script">1</script>'
+    b'<script type="module" src="/_assets/index.js"></script></head><body></body></html>'
+)
+
+
+async def html_backend(status=b"200 OK", headers=b"Content-Type: text/html\r\n", body=TOUCH_PAGE):
+    """A backend that sends one reply and keeps the request it was sent."""
+    seen = []
+
+    async def handle(reader, writer):
+        seen.append(await reader.readuntil(b"\r\n\r\n"))
+        writer.write(
+            b"HTTP/1.1 "
+            + status
+            + b"\r\n"
+            + headers
+            + b"Content-Length: %d\r\n\r\n" % len(body)
+            + body
+        )
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    return server, f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/", seen
+
+
+async def fetch_page(inject, **reply):
+    server, url, seen = await html_backend(**reply)
+    handler = FakeHandler()
+    handler.request.headers.add("Accept-Encoding", "gzip")
+    try:
+        await proxy.proxy_http(handler, url, "t", inject=inject)
+    finally:
+        server.close()
+    assert handler.finished
+    return handler, seen[0]
+
+
+async def test_a_page_load_gets_the_script_once_before_the_pages_own():
+    handler, sent = await fetch_page(TOUCH_FIX_TAG)
+    assert handler.out.count(TOUCH_FIX_TAG) == 1
+    assert handler.out == TOUCH_PAGE.replace(b"<script", TOUCH_FIX_TAG + b"<script", 1)
+    # Asked for uncompressed, and written whole with its new length.
+    assert b"accept-encoding" not in sent.lower()
+    assert len(handler.writes) == 1
+    assert handler.headers["Content-Length"] == len(handler.out)
+
+
+async def test_a_page_with_the_script_waits_for_the_browser_like_any_reply():
+    server, url, _ = await html_backend()
+    gate = asyncio.get_running_loop().create_future()
+    handler = FakeHandler(gate)
+    try:
+        proxied = asyncio.ensure_future(proxy.proxy_http(handler, url, "t", inject=TOUCH_FIX_TAG))
+        await asyncio.sleep(0.2)
+        assert TOUCH_FIX_TAG in handler.out and not handler.finished
+        gate.set_result(None)
+        await asyncio.wait_for(proxied, 5)
+    finally:
+        server.close()
+    assert handler.finished
+
+
+async def test_a_page_with_the_script_for_a_browser_that_has_gone_is_not_finished():
+    server, url, _ = await html_backend()
+    gone = asyncio.get_running_loop().create_future()
+    gone.set_exception(iostream.StreamClosedError())
+    handler = FakeHandler(gone)
+    try:
+        await asyncio.wait_for(proxy.proxy_http(handler, url, "t", inject=TOUCH_FIX_TAG), 5)
+    finally:
+        server.close()
+    assert not handler.finished
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"headers": b"Content-Type: application/json\r\n", "body": b'{"<script": 1}'},
+        {"status": b"404 Not Found"},
+        {"headers": b"Content-Type: text/html\r\nContent-Encoding: gzip\r\n"},
+        {"body": TOUCH_PAGE + b" " * proxy.INJECT_MAX},
+    ],
+)
+async def test_any_other_reply_is_relayed_unchanged(reply):
+    handler, _ = await fetch_page(TOUCH_FIX_TAG, **reply)
+    assert handler.out == reply.get("body", TOUCH_PAGE)
+
+
+async def test_without_inject_the_page_and_the_request_are_untouched():
+    handler, sent = await fetch_page(None)
+    assert handler.out == TOUCH_PAGE and b"accept-encoding: gzip" in sent.lower()
+
+
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    [
+        (b"<head></head>", b"<head>T</head>"),
+        (b"<HEAD><SCRIPT>", b"<HEAD>T<SCRIPT>"),
+        (b"<p>no head</p>", b"<p>no head</p>"),
+    ],
+)
+def test_the_script_goes_before_the_first_script_else_the_end_of_head(page, expected):
+    assert proxy.with_script(page, b"T") == expected
+
+
+def test_the_script_narrows_the_query_opencode_uses():
+    # The web UI build checked (index-mjZ1NlsZ.js, December 2026) asks exactly
+    # this for its touch composer bar and dialogs. A new build must be checked
+    # again: if the query changes, the script stops working without a sign.
+    assert TOUCH_QUERY == "(hover: none) and (pointer: coarse)"
+    assert f'const TOUCH = "{TOUCH_QUERY}";' in TOUCH_FIX
+    assert "(not ((any-pointer: fine) and (any-hover: hover)))" in TOUCH_FIX

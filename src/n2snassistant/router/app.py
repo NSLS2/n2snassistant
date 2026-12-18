@@ -62,6 +62,7 @@ from .connection_handlers import (
 from .connections import EntraConnection
 from .github import GitHubApp
 from .handlers import (
+    TOUCH_FIX_PATH,
     UI_LABEL_LENGTH,
     Enter,
     EntraCallback,
@@ -79,6 +80,7 @@ from .handlers import (
     ServiceWorker,
     SignIn,
     Status,
+    TouchFix,
     UiHome,
 )
 from .hub import HubClient
@@ -409,6 +411,7 @@ def make_app(args: argparse.Namespace) -> web.Application:
             # The balancers check each host name with its own Host header.
             (r"/_assistant/health", Health),
             (r"/_assistant/enter", Enter),
+            (re.escape(TOUCH_FIX_PATH), TouchFix),
             (r"/_assistant/.*", Reserved),
             (r"/sw.js", ServiceWorker),
             *ICON_ROUTES,

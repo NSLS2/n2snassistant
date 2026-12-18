@@ -284,6 +284,22 @@ def main() -> int:
         "n2sn-" not in r.text and "Signed in as" not in r.text,
         r.text[-400:],
     )
+    navigate = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+    r = s.get(UI + "/", allow_redirects=False, headers=navigate)
+    tag = '<script src="/_assistant/touch-fix.js"></script>'
+    check(
+        "a page load of the web UI gets the touch-bar script once, before its own",
+        r.text.count(tag) == 1 and r.text.index(tag) < r.text.index('<script src="/_assets/'),
+        r.text[:300],
+    )
+    r = requests.get(UI + "/_assistant/touch-fix.js", allow_redirects=False, timeout=30)
+    check(
+        "the touch-bar script is served on the web UI host without a session",
+        r.status_code == 200
+        and r.headers["Content-Type"].startswith("application/javascript")
+        and "(hover: none) and (pointer: coarse)" in r.text,
+        f"{r.status_code} {r.text[:100]}",
+    )
     check(
         "the web UI host's session is not a router cookie, and the other way round",
         {c.name for c in s.cookies if c.domain.endswith("localhost")} == {"assistant-ui"}

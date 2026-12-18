@@ -247,8 +247,8 @@ The router answers these host names, on one port:
   secret gives every user a new host name, and OpenCode's settings start again
   once: keep it in `--cookie-secret-file`. Here are only OpenCode, the icons,
   `/sw.js`, `/_assistant/health` (the balancers check each name with its own
-  Host header), a sandboxed 404 for the rest of `/_assistant/*`, and
-  `/_assistant/enter`. A request is the user's only on their own host name,
+  Host header), `/_assistant/touch-fix.js` (see Touch composer bar), a
+  sandboxed 404 for the rest of `/_assistant/*`, and `/_assistant/enter`. A request is the user's only on their own host name,
   with its session cookie (`__Host-assistant-ui`, HttpOnly, signed). The cookie
   holds a random id; the router keeps the session (the user, their Hub token
   and when it began) in memory, at most 16 per user for a day. The token must
@@ -310,6 +310,31 @@ the GitHub App.
 
 Artwork courtesy of Brookhaven National Laboratory.
 
+## Touch composer bar
+
+OpenCode's web UI shows a touch composer bar (`+ / @ !` and **Send**, with
+Enter adding a new line) when the browser reports a device with only touch:
+the media query `(hover: none) and (pointer: coarse)`. A laptop that was used
+as a tablet can go on reporting that with its keyboard and touchpad attached
+again, so the bar appears on a laptop.
+
+On every page load of the web UI the router adds
+`<script src="/_assistant/touch-fix.js"></script>` before OpenCode's first
+script, and serves that script itself (no sign-in, `TOUCH_FIX` in
+`router/handlers.py`). It narrows that one query: it then also needs no device
+that both points finely and hovers (a mouse or a touchpad), so the bar is gone
+while one is attached and back when it is not. A phone or a tablet without a
+mouse keeps the bar. Every other query is passed through, and a browser that
+cannot read the narrower query keeps the original. OpenCode asks the same query
+for dialogs (they then do not stop the page from scrolling), which follows the
+same rule.
+
+Only a `200` HTML page that comes uncompressed (the router asks for it so) and
+is at most 1 MiB is changed; anything else is relayed as it is. The script was
+checked against the web UI build of December 2026 (`index-mjZ1NlsZ.js`). Check
+it again with every new OpenCode version: if the query changes, the script
+stops working without a sign (`TOUCH_QUERY`, and the test that pins it).
+
 ## Pages and the landing page
 
 `/` is a landing page, not the OpenCode web UI. Signed out, it says what the
@@ -353,9 +378,9 @@ server: nothing in the request names it. Delete needs the scope
 issued before that scope was added gets a 403 and a page that says to sign out
 and in again.
 
-The router relays the web UI's pages unchanged: it adds nothing to them, so
-the way back to the landing page, the Server page and the connections is the
-router's own address.
+The router relays the web UI's pages unchanged apart from one script tag (see
+Touch composer bar): it adds no bar or links to them, so the way back to the
+landing page, the Server page and the connections is the router's own address.
 
 Nothing from the web UI is kept in the browser's cache: every proxied reply
 goes out with `Cache-Control: no-store` in place of the caching headers

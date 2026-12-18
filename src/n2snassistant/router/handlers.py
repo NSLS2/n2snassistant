@@ -495,6 +495,36 @@ class ServiceWorker(PathOnlyLogs, web.RequestHandler):
         self.finish(SERVICE_WORKER)
 
 
+# OpenCode's web UI shows its touch composer bar (and keeps dialogs from
+# scrolling) when TOUCH_QUERY matches. A laptop's browser can go on reporting
+# that after the laptop was used as a tablet, with its keyboard and touchpad
+# back: so the query matches only while no device both points finely and
+# hovers (a mouse or touchpad; a pen alone does not count). A browser that
+# cannot read the narrower query keeps the original. Check the query against
+# every new OpenCode web UI build: if it changes, this stops working.
+TOUCH_QUERY = "(hover: none) and (pointer: coarse)"
+TOUCH_FIX = """\
+(() => {
+  const TOUCH = "%TOUCH%";
+  const ONLY_TOUCH = TOUCH + " and (not ((any-pointer: fine) and (any-hover: hover)))";
+  const match = window.matchMedia.bind(window);
+  if (match(ONLY_TOUCH).media === "not all") return;
+  window.matchMedia = (query) => match(String(query).trim() === TOUCH ? ONLY_TOUCH : query);
+})();
+""".replace("%TOUCH%", TOUCH_QUERY)
+TOUCH_FIX_PATH = "/_assistant/touch-fix.js"
+TOUCH_FIX_TAG = f'<script src="{TOUCH_FIX_PATH}"></script>'.encode()
+
+
+class TouchFix(PathOnlyLogs, web.RequestHandler):
+    """TOUCH_FIX, which OpenCode.http adds to every page load of the web UI."""
+
+    def get(self):
+        self.set_header("Content-Type", "application/javascript; charset=utf-8")
+        self.set_header("Cache-Control", "no-store")
+        self.finish(TOUCH_FIX)
+
+
 def local_path(url: str) -> str:
     """`url` if it is a path on this host, else `/`."""
     if not url.startswith("/") or url.startswith("//") or "\\" in url:
@@ -1249,6 +1279,7 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
             validate_cert=self.conf.validate_cert,
             timeout=ASSET_TIMEOUT if self.is_asset else 24 * 3600,
             cache=self.is_asset,
+            inject=TOUCH_FIX_TAG if page_load else None,
         )
 
     def select_subprotocol(self, subprotocols):
