@@ -169,6 +169,8 @@ async def test_a_browser_that_leaves_while_sign_in_is_checked_is_not_kept(router
     await until(lambda: router.settings["seen"])
     writer.close()
     (handler,) = router.settings["seen"]
+    # Tornado watches for a close only once it reads the body, after prepare():
+    # so prepare() finishes and reserves the body, and the close is seen then.
     router.settings["gate"].set()
     await until(
         lambda: (
@@ -177,3 +179,4 @@ async def test_a_browser_that_leaves_while_sign_in_is_checked_is_not_kept(router
             and not router.settings["open_requests"].get("jdoe")
         )
     )
+    assert handler.reading, "prepare() did not get as far as reserving the body"
