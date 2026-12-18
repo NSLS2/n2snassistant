@@ -53,6 +53,7 @@ from tornado import web, websocket
 from tornado.escape import xhtml_escape
 from tornado.log import app_log
 
+from .. import __version__
 from ..urls import without_token
 from .hub import BROKER_CALL_TIMEOUT, HOLDER_TIMEOUT, HubError
 from .logs import PathOnlyLogs
@@ -466,7 +467,7 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
 class Health(PathOnlyLogs, web.RequestHandler):
     def get(self):
         self.set_header("Content-Type", "application/json")
-        self.finish('{"status": "ok"}')
+        self.finish(json.dumps({"status": "ok", "version": __version__}))
 
 
 # OpenCode's web UI registers a service worker that caches the app and answers
@@ -498,20 +499,43 @@ class ServiceWorker(PathOnlyLogs, web.RequestHandler):
 # OpenCode's web UI shows its touch composer bar (and keeps dialogs from
 # scrolling) when TOUCH_QUERY matches. A laptop's browser can go on reporting
 # that after the laptop was used as a tablet, with its keyboard and touchpad
-# back: so the query matches only while no device both points finely and
-# hovers (a mouse or touchpad; a pen alone does not count). A browser that
-# cannot read the narrower query keeps the original. Check the query against
-# every new OpenCode web UI build: if it changes, this stops working.
+# back, and may then report no mouse or touchpad at all (Edge on a Surface).
+# So the user chooses per browser, with a link from the Server page that ends
+# in ?TOUCH_PARAM=hide, show or auto: the choice is kept in this host's
+# localStorage and taken out of the address before OpenCode reads it.
+#   hide: the query never matches; show: OpenCode's own answer;
+#   auto (none kept): it matches only while no device both points finely and
+#   hovers (a mouse or touchpad; a pen alone does not count), and a browser
+#   that cannot read that query keeps the original.
+# Check the query against every new OpenCode web UI build: if it changes, this
+# stops working.
 TOUCH_QUERY = "(hover: none) and (pointer: coarse)"
+TOUCH_PARAM = "assistant-touch-bar"
 TOUCH_FIX = """\
 (() => {
   const TOUCH = "%TOUCH%";
-  const ONLY_TOUCH = TOUCH + " and (not ((any-pointer: fine) and (any-hover: hover)))";
+  const KEY = "assistant.touchBar";
+  let setting = null;
+  try {
+    const url = new URL(location.href);
+    const chosen = url.searchParams.get("%PARAM%");
+    if (chosen !== null) {
+      if (chosen === "hide" || chosen === "show") localStorage.setItem(KEY, chosen);
+      else localStorage.removeItem(KEY);
+      url.searchParams.delete("%PARAM%");
+      history.replaceState(history.state, "", url);
+    }
+    setting = localStorage.getItem(KEY);
+  } catch (e) {}
+  if (setting === "show") return;
   const match = window.matchMedia.bind(window);
-  if (match(ONLY_TOUCH).media === "not all") return;
-  window.matchMedia = (query) => match(String(query).trim() === TOUCH ? ONLY_TOUCH : query);
+  const narrow = setting === "hide"
+    ? "not all"
+    : TOUCH + " and (not ((any-pointer: fine) and (any-hover: hover)))";
+  if (setting !== "hide" && match(narrow).media === "not all") return;
+  window.matchMedia = (query) => match(String(query).trim() === TOUCH ? narrow : query);
 })();
-""".replace("%TOUCH%", TOUCH_QUERY)
+""".replace("%TOUCH%", TOUCH_QUERY).replace("%PARAM%", TOUCH_PARAM)
 TOUCH_FIX_PATH = "/_assistant/touch-fix.js"
 TOUCH_FIX_TAG = f'<script src="{TOUCH_FIX_PATH}"></script>'.encode()
 
@@ -752,9 +776,27 @@ class ServerPage(Base):
                 502,
             )
         state = self.hub.server_state(model)
+        status = {}
+        if state == "running":
+            try:
+                status = await self.hub.server_api(
+                    self.user_name, self.user_token, "/assistant/status"
+                )
+            except HubError:
+                pass
+        versions = [
+            ("Assistant", __version__),
+            ("Your server", status.get("version")),
+            ("OpenCode", (status.get("opencode") or {}).get("version")),
+        ]
         self.page(
             "Your assistant server",
-            server_page(state, self.hub.server_model(model)),
+            server_page(
+                state,
+                self.hub.server_model(model),
+                versions=versions,
+                touch_bar=f"{user_ui_url(self.settings, self.user_name)}/?{TOUCH_PARAM}=",
+            ),
             refresh=state.startswith("pending"),
         )
 

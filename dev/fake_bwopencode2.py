@@ -100,7 +100,14 @@ class Api(web.RequestHandler):
 
 class Info(Api):
     def get(self):
-        self.write({"name": "fake-opencode", "port": self.application.settings["port"]})
+        # Like OpenCode 2's /api/info, which has the version (2.5.1).
+        self.write(
+            {
+                "name": "fake-opencode",
+                "version": "0.0.0-fake",
+                "port": self.application.settings["port"],
+            }
+        )
 
 
 class Env(Api):

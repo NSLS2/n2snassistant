@@ -1370,3 +1370,6 @@ def test_the_script_narrows_the_query_opencode_uses():
     assert TOUCH_QUERY == "(hover: none) and (pointer: coarse)"
     assert f'const TOUCH = "{TOUCH_QUERY}";' in TOUCH_FIX
     assert "(not ((any-pointer: fine) and (any-hover: hover)))" in TOUCH_FIX
+    # The choice from the Server page's links, kept per browser.
+    assert 'url.searchParams.get("assistant-touch-bar")' in TOUCH_FIX
+    assert 'url.searchParams.delete("assistant-touch-bar")' in TOUCH_FIX

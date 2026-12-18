@@ -27,6 +27,7 @@ import json
 from jupyter_server.base.handlers import APIHandler
 from tornado import web
 
+from .. import __version__
 from .holder_client import HolderError
 from .opencode import restart_in, stop_in
 from .settings import DEFAULT, Profile, read_profiles, remember, shown, usable
@@ -115,10 +116,12 @@ class StatusHandler(_AssistantAPI):
         else:
             reply = await self.holder_call("status")
         proc = self.opencode_state.get("proc")
+        reply["version"] = __version__
         reply["opencode"] = {
             "running": proc is not None and getattr(proc, "running", True),
             "port": self.opencode_state.get("port"),
             "address": self.opencode_state.get("address"),
+            "version": self.opencode_state.get("opencode_version"),
         }
         reply["signin_required"] = self.assistant.require_signin
         profiles, note = read_profiles(self.assistant.site_cwd)

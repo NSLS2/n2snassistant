@@ -322,13 +322,26 @@ again, so the bar appears on a laptop.
 On every page load of the web UI the router adds
 `<script src="/_assistant/touch-fix.js"></script>` before OpenCode's first
 script, and serves that script itself (no sign-in, `TOUCH_FIX` in
-`router/handlers.py`). It narrows that one query: it then also needs no device
-that both points finely and hovers (a mouse or a touchpad), so the bar is gone
-while one is attached and back when it is not. A phone or a tablet without a
-mouse keeps the bar. Every other query is passed through, and a browser that
-cannot read the narrower query keeps the original. OpenCode asks the same query
-for dialogs (they then do not stop the page from scrolling), which follows the
-same rule.
+`router/handlers.py`). It changes the answer to that one query, as chosen for
+this browser on the Server page (**Touch bar**: Hide, Show or Automatic):
+
+- **Hide**: the query never matches, so no bar and Enter sends.
+- **Show**: OpenCode's own answer.
+- **Automatic** (nothing chosen): the query also needs no device that both
+  points finely and hovers (a mouse or a touchpad), so the bar is gone while
+  one is attached. A browser that cannot read the narrower query keeps the
+  original.
+
+Automatic is not enough on its own: Edge on a Surface, after tablet use, was
+seen reporting no mouse and no touchpad at all with the keyboard cover
+attached (`any-pointer: fine` and `any-hover: hover` both false), and then
+nothing a page can ask tells a laptop from a tablet. The buttons link to the
+user's own web UI with `?assistant-touch-bar=hide` (or `show`, `auto`); the
+script keeps the choice in that host's `localStorage`, which an app installed
+from the same browser shares, and takes the parameter out of the address
+before OpenCode reads it. Every other query is passed through. OpenCode asks
+the same query for dialogs (they then do not stop the page from scrolling),
+which follows the same choice.
 
 Only a `200` HTML page that comes uncompressed (the router asks for it so) and
 is at most 1 MiB is changed; anything else is relayed as it is. The script was
@@ -378,6 +391,22 @@ server: nothing in the request names it. Delete needs the scope
 `delete:servers!user` in the service's `oauth_client_allowed_scopes`; a token
 issued before that scope was added gets a 403 and a page that says to sign out
 and in again.
+
+Under **Touch bar** it links to the user's own web UI with a choice for the
+touch composer bar in this browser (see Touch composer bar).
+
+The page also shows which versions run: **Assistant** (the router's
+n2snassistant), **Your server** (the server extension of the user's running
+server, from its `/assistant/status`) and **OpenCode** (the version the
+user's OpenCode server gave in `GET /api/info` when it started, which
+OpenCode 2.5.1 marks experimental). One that cannot be read shows as
+"unknown"; a server older than the router shows its own version, so a
+restart is due. `/_assistant/health` names the router's version too
+(`{"status": "ok", "version": "..."}`), and the router logs it at start.
+
+The version comes from the installed package's metadata
+(`importlib.metadata`), so a release changes only `version` in
+`pyproject.toml` and `pixi.toml`.
 
 The router relays the web UI's pages unchanged apart from one script tag (see
 Touch composer bar): it adds no bar or links to them, so the way back to the

@@ -58,7 +58,7 @@ async def backend():
 
     async def info(request):
         seen.append(request.headers.get("Authorization"))
-        return web.json_response({"name": "fake-opencode"})
+        return web.json_response({"version": "2.5.1", "hostname": "node.example.org"})
 
     app = web.Application()
     app.router.add_get("/api/info", info)
@@ -78,6 +78,7 @@ def fake_handler(port):
         log=logging.getLogger("test"),
         get_request_headers_override=lambda: {"Authorization": "Basic secret"},
         assistant=SimpleNamespace(unverified_listener=False),
+        state={},
     )
     handler.listener_is_ours = lambda: OpenCodeProxyHandler.listener_is_ours(handler)
     return handler
@@ -186,6 +187,34 @@ async def test_unverified_listener_is_for_development_only(backend, monkeypatch)
     handler.assistant.unverified_listener = True
     assert await OpenCodeProxyHandler._http_ready_func(handler, None) is True
     assert backend.seen == ["Basic secret"]
+    # Only the version is kept, for the router's Server page.
+    assert handler.state == {"opencode_version": "2.5.1"}
+
+
+async def test_a_reply_without_a_version_is_still_ready(monkeypatch):
+    async def info(request):
+        return web.json_response({"name": "a later opencode"})
+
+    app = web.Application()
+    app.router.add_get("/api/info", info)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    monkeypatch.setattr(opencode, "listener_uids", lambda address, port: None)
+    handler = fake_handler(site._server.sockets[0].getsockname()[1])
+    handler.assistant.unverified_listener = True
+    try:
+        assert await OpenCodeProxyHandler._http_ready_func(handler, None) is True
+    finally:
+        await runner.cleanup()
+    assert handler.state == {"opencode_version": None}
+
+
+async def test_a_stopped_sandbox_forgets_its_opencode_version():
+    state = {"opencode_version": "2.5.1", "may_start": True}
+    await opencode.stop_in(state)
+    assert "opencode_version" not in state
 
 
 def test_the_proxy_is_shown_without_its_password(monkeypatch):
