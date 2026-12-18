@@ -312,3 +312,5 @@ def test_every_page_adds_copy_buttons_only_where_the_clipboard_works():
     assert COPY_SCRIPT in page_script(False) and COPY_SCRIPT in page_script(True)
     for text in ("pre.copy", "navigator.clipboard", "isSecureContext", "'Copied'"):
         assert text in COPY_SCRIPT
+    # An icon in the box's corner, named for screen readers; not a page button.
+    assert "b.className = 'copy-button'" in COPY_SCRIPT and "aria-label" in COPY_SCRIPT
