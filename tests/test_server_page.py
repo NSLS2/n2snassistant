@@ -262,7 +262,7 @@ async def test_the_server_page_shows_the_versions_of_the_assistant_the_server_an
 
 @pytest.mark.parametrize(
     "status",
-    [{}, {"opencode": {"version": None}}, HubError(502, "down")],
+    [{}, {"opencode": {"version": None}}, HubError(502, "down"), None, [], {"opencode": "x"}],
 )
 async def test_a_version_that_is_not_known_is_shown_as_unknown(status):
     handler, shown = versions_page(status)

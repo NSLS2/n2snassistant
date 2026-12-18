@@ -792,10 +792,13 @@ class ServerPage(Base):
                 )
             except HubError:
                 pass
+        # An empty or odd answer counts as no versions, not as an error page.
+        status = status if isinstance(status, dict) else {}
+        opencode = status.get("opencode")
         versions = [
             ("Assistant", __version__),
             ("Your server", status.get("version")),
-            ("OpenCode", (status.get("opencode") or {}).get("version")),
+            ("OpenCode", opencode.get("version") if isinstance(opencode, dict) else None),
         ]
         self.page(
             "Your assistant server",
