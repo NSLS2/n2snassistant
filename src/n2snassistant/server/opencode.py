@@ -112,6 +112,7 @@ async def stop_in(state: dict) -> None:
     after the checks of ensure_process."""
     async with state.setdefault("proc_lock", asyncio.Lock()):
         state.pop("may_start", None)
+        state.pop("opencode_version", None)
         proc = state.pop("proc", None)
         if proc is not None and hasattr(proc, "kill"):
             await proc.kill()
@@ -123,6 +124,7 @@ async def restart_in(state: dict, config, profile) -> None:
     async with state.setdefault("proc_lock", asyncio.Lock()):
         config.opencode_cwd, config.opencode_profile = profile.path, profile.name
         state.pop("may_start", None)
+        state.pop("opencode_version", None)
         proc = state.pop("proc", None)
         if proc is not None and hasattr(proc, "kill"):
             await proc.kill()
@@ -316,7 +318,19 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
                         body = await resp.json(content_type=None)
                     except ValueError:
                         return False
-                    return isinstance(body, dict)
+                    if not isinstance(body, dict):
+                        return False
+                    # Shown on the router's Server page; /api/info is marked
+                    # experimental in OpenCode 2.5.1, so it may go missing.
+                    # Kept with the launcher's pid: simpervisor restarts a
+                    # failed launcher without this check, and that one may run
+                    # another OpenCode.
+                    version = body.get("version")
+                    self.state["opencode_version"] = (
+                        getattr(self.state.get("proc"), "pid", None),
+                        version if isinstance(version, str) else None,
+                    )
+                    return True
             except aiohttp.ClientConnectionError:
                 return False
 

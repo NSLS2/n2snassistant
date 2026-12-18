@@ -13,7 +13,11 @@ Two halves, one package:
   events and WebSockets to it through the Hub proxy with the user's own token.
 """
 
-__version__ = "0.0.43"
+from importlib.metadata import version
+
+# From the installed package's metadata (pyproject.toml), so a release changes
+# only pyproject.toml and pixi.toml.
+__version__ = version("n2snassistant")
 
 
 def _jupyter_server_extension_points():

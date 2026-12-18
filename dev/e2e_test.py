@@ -19,6 +19,8 @@ import requests
 from tornado.httpclient import HTTPRequest
 from tornado.websocket import websocket_connect
 
+from n2snassistant import __version__
+
 ROUTER = "http://127.0.0.1:8700"
 # The web UI's host name (the same router, another Host); each user's web UI
 # is on a host name of their own below it, UI, learnt from Open.
@@ -104,6 +106,12 @@ def main() -> int:
     global UI
     check("hub up", wait_for(HUB + "/hub/api"))
     check("router up", wait_for(ROUTER + "/_assistant/health"))
+    r = requests.get(ROUTER + "/_assistant/health", timeout=10)
+    check(
+        "the health check names the version",
+        r.json() == {"status": "ok", "version": __version__},
+        r.text,
+    )
     check(
         "health on the web UI's host name too",
         requests.get(UI_HOST + "/_assistant/health", timeout=10).status_code == 200,
@@ -605,6 +613,13 @@ def main() -> int:
         and 'value="start"' not in r.text
         and "Last activity" in r.text,
         r.text[:400],
+    )
+    check(
+        "... and the versions of the assistant, the user's server and OpenCode",
+        f"<th>Assistant</th><td>{__version__}</td>" in r.text
+        and f"<th>Your server</th><td>{__version__}</td>" in r.text
+        and "<th>OpenCode</th><td>0.0.0-fake</td>" in r.text,
+        r.text[-800:],
     )
     r = s.post(
         ROUTER + "/_assistant/server",

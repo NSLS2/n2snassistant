@@ -212,3 +212,83 @@ async def test_logout_does_not_claim_opencode_stopped_when_the_server_call_faile
     await Logout.post(handler)
     assert "OpenCode stopped" not in shown["body"]
     assert "OpenCode, its tokens" in shown["body"]
+
+
+def versions_page(status):
+    """The Server page of a running server whose /assistant/status answers
+    `status`, or fails (a HubError)."""
+    shown = {}
+
+    class Hub:
+        async def user_model(self, name, token, include_stopped=False):
+            return {}
+
+        def server_state(self, model):
+            return "running"
+
+        def server_model(self, model):
+            return SERVER
+
+        async def server_api(self, name, token, path, **kwargs):
+            assert path == "/assistant/status"
+            # A hung server must not hold up the page's Stop and Delete.
+            assert kwargs.get("timeout", 30) <= 5
+            if isinstance(status, Exception):
+                raise status
+            return status
+
+    handler = SimpleNamespace(
+        user_name="jdoe",
+        user_token="t",
+        hub=Hub(),
+        settings={
+            "assistant": SimpleNamespace(ui_url="https://ui.example.org"),
+            "cookie_secret": b"fake-cookie-secret",
+        },
+        page=lambda title, body, code=200, refresh=False: shown.update(body=body),
+    )
+    return handler, shown
+
+
+async def test_the_server_page_shows_the_versions_of_the_assistant_the_server_and_opencode():
+    from n2snassistant import __version__
+
+    handler, shown = versions_page({"version": "0.9.9", "opencode": {"version": "2.5.1"}})
+    await ServerPage.get.__wrapped__(handler)
+    assert f"<th>Assistant</th><td>{__version__}</td>" in shown["body"]
+    assert "<th>Your server</th><td>0.9.9</td>" in shown["body"]
+    assert "<th>OpenCode</th><td>2.5.1</td>" in shown["body"]
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {},
+        {"opencode": {"version": None}},
+        HubError(502, "down"),
+        None,
+        [],
+        {"opencode": "x"},
+        {"version": 1, "opencode": {"version": ["2.5.1"]}},
+    ],
+)
+async def test_a_version_that_is_not_known_is_shown_as_unknown(status):
+    handler, shown = versions_page(status)
+    await ServerPage.get.__wrapped__(handler)
+    assert "<th>Your server</th><td>unknown</td>" in shown["body"]
+    assert "<th>OpenCode</th><td>unknown</td>" in shown["body"]
+
+
+def test_a_version_from_the_server_is_escaped():
+    html = server_page("running", SERVER, NOW, versions=[("OpenCode", "<b>2</b>")])
+    assert "&lt;b&gt;2&lt;/b&gt;" in html and "<b>2</b>" not in html
+
+
+async def test_the_server_page_links_to_the_touch_bar_choice_on_the_users_own_web_ui():
+    from n2snassistant.router.handlers import ui_label
+
+    handler, shown = versions_page({})
+    await ServerPage.get.__wrapped__(handler)
+    ui = f"https://{ui_label(b'fake-cookie-secret', 'jdoe')}.ui.example.org"
+    for value in ("hide", "show", "auto"):
+        assert f'href="{ui}/?assistant-touch-bar={value}"' in shown["body"]

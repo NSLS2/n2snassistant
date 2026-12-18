@@ -288,8 +288,12 @@ def action(name: str, label: str, kind: str = "", confirm: str = "") -> str:
     )
 
 
-def server_page(state: str, server: dict, now: datetime | None = None) -> str:
-    """The user's assistant server: its state and Start, Stop and Delete."""
+def server_page(
+    state: str, server: dict, now: datetime | None = None, versions=(), touch_bar: str = ""
+) -> str:
+    """The user's assistant server: its state and Start, Stop and Delete, the
+    `versions` (name, version or None) that are known, and links that set the
+    touch bar for this browser (`touch_bar` + hide, show or auto)."""
     now = now or datetime.now(UTC)
     delete = action(
         "delete",
@@ -313,6 +317,9 @@ def server_page(state: str, server: dict, now: datetime | None = None) -> str:
             ("Started", when(server.get("started"), now)),
             ("Last activity", when(server.get("last_activity"), now)),
         ]
+    rows += [
+        (name, xhtml_escape(v) if isinstance(v, str) and v else "unknown") for name, v in versions
+    ]
     table = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
     starting = STARTING_BODY if state == "pending:spawn" else ""
     return (
@@ -325,4 +332,20 @@ def server_page(state: str, server: dict, now: datetime | None = None) -> str:
         "<strong>Open the assistant</strong>.</li>"
         "<li><strong>Delete</strong> stops it and also removes JupyterHub's record of it, "
         "so the next Start is a new server.</li></ul>"
+        + (touch_bar_choice(touch_bar) if touch_bar else "")
+    )
+
+
+def touch_bar_choice(base: str) -> str:
+    links = " ".join(
+        button(label, xhtml_escape(base + value), "alt2")
+        for label, value in (("Hide", "hide"), ("Show", "show"), ("Automatic", "auto"))
+    )
+    return (
+        "<h2>Touch bar</h2>"
+        "<p>OpenCode shows a touch bar (<strong>+ / @ !</strong> and <strong>Send</strong>, "
+        "Enter adds a new line) when the browser says it is a touch-only device; a laptop "
+        "can say so after it was used as a tablet. Choose for this browser (and an "
+        "assistant app installed from it); it opens the assistant with the choice:</p>"
+        f'<div class="actions">{links}</div>'
     )

@@ -48,6 +48,7 @@ from tornado import web
 from tornado.httpserver import HTTPServer
 from tornado.log import access_log, app_log
 
+from .. import __version__
 from .connection_handlers import (
     Callback,
     Connect,
@@ -448,7 +449,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     server.listen(args.port, address=args.ip)
     app_log.info(
-        "n2snassistant-router on %s:%s (%s) -> hub %s, proxy %s, server %r, sign-in %s",
+        "n2snassistant-router %s on %s:%s (%s) -> hub %s, proxy %s, server %r, sign-in %s",
+        __version__,
         args.ip,
         args.port,
         "https" if ssl_ctx else "http",
