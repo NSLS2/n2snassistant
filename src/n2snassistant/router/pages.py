@@ -101,6 +101,9 @@ table.status th { background: #eaeaea; }
                   background: #fff; border: 1px solid #c0c0c0; }
 .project .button { margin: 0; padding: .4em 1em; }
 .project small { display: block; margin-top: .3em; color: #636667; }
+details.help { margin: -.5em 0 1.5em; }
+details.help summary { cursor: pointer; color: #105c78; }
+details.help pre { background: #f3f3f3; padding: .5em; overflow-x: auto; }
 </style></head>
 <body><h1>%%TITLE%%</h1>%%BODY%%%%SCRIPT%%</body></html>
 """.replace("</style>", STARTING_CSS + "</style>")
@@ -221,6 +224,37 @@ def project_row(project: dict) -> str:
     )
 
 
+PROFILE_HELP = """<details class="help"><summary>How to add or change profiles</summary>
+<p>A profile is the directory the assistant starts in, with any extra folders it may
+read or write. List yours in <code>~/.config/n2snassistant.json</code>
+(edit it with any editor, for example from a JupyterLab terminal, a VDI desktop or any
+other console access to your home):</p>
+<pre>{
+  "default": "myproject1",
+  "profiles": {
+    "myproject1": {"dir": "~/myproject1"},
+    "myproject2": {
+      "dir": "~/myproject2",
+      "ro": ["~/myreadonlydir"],
+      "rw": ["~/mywritabledir"]
+    }
+  }
+}</pre>
+<ul>
+<li><code>dir</code>: the directory to start in, read-write. It must exist inside your home,
+be given by its real path (not through a symlink) and not be in a dot-directory such as
+<code>~/.config</code>. If it is in a git repository, the whole repository is mounted.
+Without <code>dir</code> the profile starts in the site's default directory.</li>
+<li><code>ro</code> and <code>rw</code>: extra paths mounted read-only or read-write. Each
+must exist. List only what the assistant needs, never a whole data area.</li>
+<li><code>default</code>: the profile listed first. A profile may not be called
+<code>default</code>: that name is kept for the site's default directory.</li>
+</ul>
+<p>Reload this page after saving the file: the list shows the new profiles, and the reason
+for any that is refused. Switching stops OpenCode and anything it is running.</p>
+</details>"""
+
+
 def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
     rows = [("Server", STATE_TEXT.get(state, "Starting"))]
     if state == "running":
@@ -238,6 +272,8 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
     if project:
         rows.append(("Profile", project_row(project)))
     table = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
+    # A server from before profiles (0.0.20 and older) has no "profile" to explain.
+    profile_help = PROFILE_HELP if project and "profile" in project else ""
     if state == "stopped":
         # Starting the server is the user's own same-origin POST, never a page load.
         buttons = (
@@ -253,7 +289,8 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
     buttons += button("Sign out", "/_assistant/logout", "alt2")
     return (
         f"<p>Signed in to JupyterHub as <strong>{xhtml_escape(name)}</strong>.</p>"
-        f'<table class="status">{table}</table><div class="actions">{buttons}</div>'
+        f'<table class="status">{table}</table>{profile_help}'
+        f'<div class="actions">{buttons}</div>'
         '<p><small><a href="/_assistant/hub">JupyterHub</a></small></p>'
     )
 

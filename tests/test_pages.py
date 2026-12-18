@@ -120,6 +120,7 @@ def test_a_server_from_before_profiles_shows_its_directory_and_no_switch():
     )
     assert '<div class="project">~/Projects<small>Stop and start your server' in html
     assert "<select" not in html
+    assert "<details" not in html
 
 
 def error_page(status, exc):
@@ -151,6 +152,13 @@ def test_without_profiles_the_default_is_still_offered_with_a_hint():
     assert '<select name="profile">' in html
     assert '<option value="default" selected>default (~/assistant)</option>' in html
     assert "Add profiles in ~/.config/n2snassistant.json." in html
+
+
+def test_the_profile_help_is_shown_with_the_profile_row_only():
+    html = row({"profile": "", "path": "~/assistant", "default_path": "~/assistant", "choices": []})
+    assert '<details class="help"><summary>How to add or change profiles' in html
+    assert "~/.config/n2snassistant.json" in html and "<pre>" in html
+    assert "<details" not in landing_user("jdoe", "stopped", {}, PROVIDERS)
 
 
 def test_one_profile_still_offers_a_switch_to_the_default():
