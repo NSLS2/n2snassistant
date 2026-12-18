@@ -272,6 +272,8 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
     if project:
         rows.append(("Profile", project_row(project)))
     table = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
+    # A server from before profiles (0.0.20 and older) has no "profile" to explain.
+    profile_help = PROFILE_HELP if project and "profile" in project else ""
     if state == "stopped":
         # Starting the server is the user's own same-origin POST, never a page load.
         buttons = (
@@ -287,7 +289,7 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
     buttons += button("Sign out", "/_assistant/logout", "alt2")
     return (
         f"<p>Signed in to JupyterHub as <strong>{xhtml_escape(name)}</strong>.</p>"
-        f'<table class="status">{table}</table>{PROFILE_HELP if project else ""}'
+        f'<table class="status">{table}</table>{profile_help}'
         f'<div class="actions">{buttons}</div>'
         '<p><small><a href="/_assistant/hub">JupyterHub</a></small></p>'
     )

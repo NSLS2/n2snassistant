@@ -93,6 +93,7 @@ def test_a_server_from_before_profiles_shows_its_directory_and_no_switch():
     )
     assert '<div class="project">~/Projects<small>Stop and start your server' in html
     assert "<select" not in html
+    assert "<details" not in html
 
 
 def error_page(status, exc):
