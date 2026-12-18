@@ -230,7 +230,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--max-body-mb",
         type=int,
         default=int(_env("MAX_BODY_MB", "16")),
-        help="largest request body accepted (MiB); also the ceiling for buffered replies",
+        help="largest request body to the web UI (MiB), read only after sign-in; "
+        "every other request body may be 64 KiB (UNCHECKED_BODY_MAX)",
     )
     p.add_argument("--debug", action="store_true", help="debug logging")
     return p.parse_args(argv)

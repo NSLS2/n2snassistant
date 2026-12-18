@@ -248,10 +248,11 @@ The router answers these host names, on one port:
   once: keep it in `--cookie-secret-file`. Here are only OpenCode, the icons,
   `/sw.js`, `/_assistant/health` (the balancers check each name with its own
   Host header), `/_assistant/touch-fix.js` (see Touch composer bar), a
-  sandboxed 404 for the rest of `/_assistant/*`, and `/_assistant/enter`. A request is the user's only on their own host name,
-  with its session cookie (`__Host-assistant-ui`, HttpOnly, signed). The cookie
-  holds a random id; the router keeps the session (the user, their Hub token
-  and when it began) in memory, at most 16 per user for a day. The token must
+  sandboxed 404 for the rest of `/_assistant/*`, and `/_assistant/enter`. A
+  request is the user's only on their own host name, with its session cookie
+  (`__Host-assistant-ui`, HttpOnly, signed). The cookie holds a random id; the
+  router keeps the session (the user, their Hub token and when it began) in
+  memory, at most 16 per user for a day. The token must
   still be valid for the assistant, and the user not signed out of the
   assistant since (nor before the router last started: a restart sends every
   web UI session back through Open). A page load without one, or with the
