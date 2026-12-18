@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from tornado import web
 
 from n2snassistant.router.connection_handlers import ConnectionsPage
+from n2snassistant.router.connections import EntraConnection
 from n2snassistant.router.github import GitHubApp
 from n2snassistant.router.handlers import STARTING_SCRIPT, Base, SignIn
 from n2snassistant.router.pages import (
@@ -75,6 +76,11 @@ def test_a_connection_panel_has_one_button_per_action():
         "Renew now" in connected and "Disconnect" in connected and "Connect GitHub" not in connected
     )
     assert "Connect GitHub" in ConnectionsPage.section(PROVIDERS["github"], {})
+
+
+def test_a_microsoft_365_panel_renders_without_help():
+    m365 = EntraConnection("m365", "Microsoft 365", "Mail.")
+    assert "Connect Microsoft 365" in ConnectionsPage.section(m365, {})
 
 
 def test_the_github_panel_links_to_installing_the_app_only_with_a_slug():

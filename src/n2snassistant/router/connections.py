@@ -73,6 +73,7 @@ class EntraConnection:
     to Entra with the person's login hint and takes it back. It has no broker
     endpoints."""
 
+    help = ""
     brokered = False
     login_hint = True
 
