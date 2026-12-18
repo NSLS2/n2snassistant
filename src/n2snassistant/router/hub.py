@@ -26,6 +26,10 @@ BROKER_SCOPE = "custom:n2snassistant:broker"
 # Calls to one user's server in flight at once, and the largest answer read.
 SERVER_CALLS_PER_USER = 3
 SERVER_MAX_BODY = 1 << 20
+# Broker token checks in flight at once. They have a client of their own, so a
+# flood of tokens that are not valid cannot take the slots of the Hub calls
+# everyone needs.
+BROKER_VALIDATIONS = 20
 
 
 class HubError(Exception):
@@ -52,6 +56,7 @@ class HubClient:
         self.server_http = AsyncHTTPClient(
             force_instance=True, max_clients=200, max_body_size=SERVER_MAX_BODY
         )
+        self.broker_http = AsyncHTTPClient(force_instance=True, max_clients=BROKER_VALIDATIONS)
         self.server_calls: dict[tuple[str, bool], int] = {}
 
     async def _request(
@@ -107,7 +112,7 @@ class HubClient:
     async def token_user(self, token: str) -> str:
         """The Hub user a token belongs to, when it carries BROKER_SCOPE: the one
         the Hub gave the user's own server is the caller here."""
-        model = await self._request(f"{self.api_url}/user", token)
+        model = await self._request(f"{self.api_url}/user", token, http=self.broker_http)
         if model.get("kind") != "user":
             raise HubError(403, "not a user token")
         if BROKER_SCOPE not in model.get("scopes", []):

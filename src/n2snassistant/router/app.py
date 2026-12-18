@@ -62,6 +62,7 @@ from .connection_handlers import (
 from .connections import EntraConnection
 from .github import GitHubApp
 from .handlers import (
+    TOUCH_FIX_PATH,
     UI_LABEL_LENGTH,
     Enter,
     EntraCallback,
@@ -79,6 +80,7 @@ from .handlers import (
     ServiceWorker,
     SignIn,
     Status,
+    TouchFix,
     UiHome,
 )
 from .hub import HubClient
@@ -88,6 +90,10 @@ from .slack import SlackApp
 
 # Seconds a request body may take to arrive.
 BODY_TIMEOUT = 120
+# The largest body read before a handler has checked who is asking: Tornado
+# holds it in memory before prepare() runs. The web UI raises it per request
+# after sign-in (OpenCode.hold_body); the router's own forms are far smaller.
+UNCHECKED_BODY_MAX = 64 << 10
 
 
 @dataclass
@@ -224,7 +230,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--max-body-mb",
         type=int,
         default=int(_env("MAX_BODY_MB", "16")),
-        help="largest request body accepted (MiB); also the ceiling for buffered replies",
+        help="largest request body to the web UI (MiB), read only after sign-in; "
+        "every other request body may be 64 KiB (UNCHECKED_BODY_MAX)",
     )
     p.add_argument("--debug", action="store_true", help="debug logging")
     return p.parse_args(argv)
@@ -365,6 +372,7 @@ def make_app(args: argparse.Namespace) -> web.Application:
         connections=connections,
         broker_calls={},
         broker_revokes={},
+        broker_validating=0,
         assistant=options,
         signin_cache={},
         cookie_secret=cookie_secret,
@@ -375,6 +383,8 @@ def make_app(args: argparse.Namespace) -> web.Application:
         signed_out={},
         signin_again={},
         open_requests={},
+        max_body_size=args.max_body_mb << 20,
+        bodies_held={},
         started=time.time(),
         # A browser WebSocket that has silently gone is closed, and its slot
         # and buffers freed (WEBSOCKETS_PER_USER, proxy.PENDING_MAX).
@@ -402,6 +412,7 @@ def make_app(args: argparse.Namespace) -> web.Application:
             # The balancers check each host name with its own Host header.
             (r"/_assistant/health", Health),
             (r"/_assistant/enter", Enter),
+            (re.escape(TOUCH_FIX_PATH), TouchFix),
             (r"/_assistant/.*", Reserved),
             (r"/sw.js", ServiceWorker),
             *ICON_ROUTES,
@@ -430,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
         ssl_options=ssl_ctx,
         # Behind the load balancers, which set the forwarded headers.
         xheaders=True,
-        max_body_size=args.max_body_mb << 20,
+        max_body_size=UNCHECKED_BODY_MAX,
         # A request body must arrive within this time: a slow sender cannot
         # hold its buffer open.
         body_timeout=BODY_TIMEOUT,

@@ -177,8 +177,12 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
         # launcher reads the profile itself, changes to its directory (the
         # same one) and mounts its extra paths.
         profile = self.assistant.opencode_profile
+        # -I: Python looks for the module only in the installed packages, not
+        # in the working directory or PYTHON* variables, before launch removes
+        # the Hub credentials (the holder is started the same way).
         return [
             sys.executable,
+            "-I",
             "-m",
             "n2snassistant.server.launch",
             self.assistant.opencode_cwd,

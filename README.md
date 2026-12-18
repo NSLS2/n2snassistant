@@ -247,11 +247,12 @@ The router answers these host names, on one port:
   secret gives every user a new host name, and OpenCode's settings start again
   once: keep it in `--cookie-secret-file`. Here are only OpenCode, the icons,
   `/sw.js`, `/_assistant/health` (the balancers check each name with its own
-  Host header), a sandboxed 404 for the rest of `/_assistant/*`, and
-  `/_assistant/enter`. A request is the user's only on their own host name,
-  with its session cookie (`__Host-assistant-ui`, HttpOnly, signed). The cookie
-  holds a random id; the router keeps the session (the user, their Hub token
-  and when it began) in memory, at most 16 per user for a day. The token must
+  Host header), `/_assistant/touch-fix.js` (see Touch composer bar), a
+  sandboxed 404 for the rest of `/_assistant/*`, and `/_assistant/enter`. A
+  request is the user's only on their own host name, with its session cookie
+  (`__Host-assistant-ui`, HttpOnly, signed). The cookie holds a random id; the
+  router keeps the session (the user, their Hub token and when it began) in
+  memory, at most 16 per user for a day. The token must
   still be valid for the assistant, and the user not signed out of the
   assistant since (nor before the router last started: a restart sends every
   web UI session back through Open). A page load without one, or with the
@@ -310,6 +311,31 @@ the GitHub App.
 
 Artwork courtesy of Brookhaven National Laboratory.
 
+## Touch composer bar
+
+OpenCode's web UI shows a touch composer bar (`+ / @ !` and **Send**, with
+Enter adding a new line) when the browser reports a device with only touch:
+the media query `(hover: none) and (pointer: coarse)`. A laptop that was used
+as a tablet can go on reporting that with its keyboard and touchpad attached
+again, so the bar appears on a laptop.
+
+On every page load of the web UI the router adds
+`<script src="/_assistant/touch-fix.js"></script>` before OpenCode's first
+script, and serves that script itself (no sign-in, `TOUCH_FIX` in
+`router/handlers.py`). It narrows that one query: it then also needs no device
+that both points finely and hovers (a mouse or a touchpad), so the bar is gone
+while one is attached and back when it is not. A phone or a tablet without a
+mouse keeps the bar. Every other query is passed through, and a browser that
+cannot read the narrower query keeps the original. OpenCode asks the same query
+for dialogs (they then do not stop the page from scrolling), which follows the
+same rule.
+
+Only a `200` HTML page that comes uncompressed (the router asks for it so) and
+is at most 1 MiB is changed; anything else is relayed as it is. The script was
+checked against the web UI build of December 2026 (`index-mjZ1NlsZ.js`). Check
+it again with every new OpenCode version: if the query changes, the script
+stops working without a sign (`TOUCH_QUERY`, and the test that pins it).
+
 ## Pages and the landing page
 
 `/` is a landing page, not the OpenCode web UI. Signed out, it says what the
@@ -353,9 +379,9 @@ server: nothing in the request names it. Delete needs the scope
 issued before that scope was added gets a 403 and a page that says to sign out
 and in again.
 
-The router relays the web UI's pages unchanged: it adds nothing to them, so
-the way back to the landing page, the Server page and the connections is the
-router's own address.
+The router relays the web UI's pages unchanged apart from one script tag (see
+Touch composer bar): it adds no bar or links to them, so the way back to the
+landing page, the Server page and the connections is the router's own address.
 
 Nothing from the web UI is kept in the browser's cache: every proxied reply
 goes out with `Cache-Control: no-store` in place of the caching headers
@@ -397,8 +423,14 @@ web UI host name at once (`REQUESTS_PER_USER`, `WEBSOCKETS_PER_USER` in
 `router/handlers.py`), each counted apart; one more is refused with `429`. A
 page load asks for about a hundred files at once, so the limits must stay well
 above that. A request counts until its reply from OpenCode is over, even when
-the browser has gone. A request body may be 16 MiB (`--max-body-mb`) and must arrive
-within 120 seconds. One user may have 8
+the browser has gone. A request body to the web UI may be 16 MiB
+(`--max-body-mb`) and must arrive within 120 seconds. It is read only after the
+request is signed in and counted,
+and must give its size (`Content-Length`): one user's bodies may hold 64 MiB at
+once and everyone's 256 MiB (`BODY_PER_USER`, `BODY_TOTAL`), past which the
+request is refused (`429`, `503`). Every other request body, read before
+anything checks who sent it, may be 64 KiB (`UNCHECKED_BODY_MAX` in
+`router/app.py`). One user may have 8
 hand-offs under way (`TICKETS_PER_USER`) and 16 web UI sessions
 (`SESSIONS_PER_USER`, one per browser; the oldest goes first).
 
@@ -535,7 +567,10 @@ OAuth app's user token; the apps' secrets must not be in a user's job, so:
   for them with the Hub API token of its server, which the router checks with
   the Hub (`GET /hub/api/user`), limited to 30 calls a minute per user, with
   revokes counted apart (30 more), so other calls never hold one back; a token
-  or code over 8 KiB is refused. A
+  or code over 8 KiB is refused. At most 20 of these checks run at once, on a
+  client of their own, so a flood of tokens that are not valid (which no user
+  limit counts) is answered with 429 and cannot slow the router's other Hub
+  calls. A
   browser cookie is not accepted there, and neither is the Hub token of a user
   who may not use the assistant (403): it must carry the custom scope
   `custom:n2snassistant:broker` (see below).

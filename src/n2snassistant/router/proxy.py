@@ -7,6 +7,8 @@ needs: the target is always `{proxy_url}/user/<name>/<server>/opencode<path>`.
 
 from __future__ import annotations
 
+import re
+
 from tornado import httpclient, httputil, iostream, web, websocket
 from tornado.simple_httpclient import SimpleAsyncHTTPClient
 
@@ -26,6 +28,10 @@ HOP_BY_HOP = {
 
 # Replies are relayed as they come; this is a ceiling, not a target.
 MAX_BODY = 1 << 31
+
+# The largest page held to add the router's script to (`inject`); a larger one
+# is relayed as it is.
+INJECT_MAX = 1 << 20
 
 # Caching headers from upstream are replaced: every reply is "no-store", so
 # nothing the backend sent outlives the session it was sent in.
@@ -75,9 +81,15 @@ def give(user: str, size: int) -> None:
 class _Stream:
     """Collects the backend's status line and headers, relays the body."""
 
-    def __init__(self, handler: web.RequestHandler, cache: bool = False):
+    def __init__(
+        self, handler: web.RequestHandler, cache: bool = False, inject: bytes | None = None
+    ):
         self.handler = handler
         self.cache = cache
+        self.inject = inject
+        # The page's body, while it is held to add `inject` to it.
+        self.held: list[bytes] | None = None
+        self.held_size = 0
         self.gone = False
         self.started = False
         self.status = 200
@@ -92,6 +104,13 @@ class _Stream:
             self.started = True
         elif line:
             self.headers.parse_line(line)
+        elif (
+            self.inject
+            and self.status == 200
+            and self.headers.get("Content-Type", "").split(";")[0].strip().lower() == "text/html"
+            and "Content-Encoding" not in self.headers
+        ):
+            self.held = []
 
     def flush_headers(self):
         h = self.handler
@@ -131,6 +150,12 @@ class _Stream:
             h.set_header("Cache-Control", "no-store")
 
     def body_cb(self, chunk: bytes):
+        if self.held is not None:
+            self.held.append(chunk)
+            self.held_size += len(chunk)
+            if self.held_size <= INJECT_MAX:
+                return None
+            chunk, self.held = b"".join(self.held), None
         if not getattr(self, "_headers_sent", False):
             self.flush_headers()
             self._headers_sent = True
@@ -155,7 +180,25 @@ class _Stream:
         return getattr(self, "_headers_sent", False)
 
 
-def _forward_headers(request: httputil.HTTPServerRequest, token: str):
+# A comment (to its end, or the page's if unclosed), skipped, or the first
+# script or end of the head outside one.
+SCRIPT_OR_HEAD_END = re.compile(
+    rb"<!--.*?(?:-->|\Z)|(<script\b|</head>)", re.IGNORECASE | re.DOTALL
+)
+
+
+def with_script(page: bytes, tag: bytes) -> bytes:
+    """`page` with `tag` before its first script or the end of its head,
+    whichever comes first outside comments, so it runs before any of the
+    page's own scripts."""
+    for match in SCRIPT_OR_HEAD_END.finditer(page):
+        if match.group(1):
+            at = match.start()
+            return page[:at] + tag + page[at:]
+    return page
+
+
+def _forward_headers(request: httputil.HTTPServerRequest, token: str, plain: bool = False):
     headers = httputil.HTTPHeaders()
     for name, value in request.headers.get_all():
         lower = name.lower()
@@ -163,6 +206,9 @@ def _forward_headers(request: httputil.HTTPServerRequest, token: str):
         # router's own (nothing upstream may set one, see flush_headers), and
         # the request is authenticated with the user's Hub token.
         if lower in HOP_BY_HOP or lower in ("host", "authorization", "content-length", "cookie"):
+            continue
+        # A page the router adds to (`inject`) must come uncompressed.
+        if plain and lower == "accept-encoding":
             continue
         if lower in CONDITIONAL_HEADERS:
             continue
@@ -192,17 +238,22 @@ async def proxy_http(
     url: str,
     token: str,
     *,
+    body: bytes | None = None,
     validate_cert: bool = True,
     timeout: float = 24 * 3600,
     cache: bool = False,
+    inject: bytes | None = None,
 ):
+    """`inject`: added to an HTML page (200, uncompressed, up to INJECT_MAX)
+    before its first script; any other reply is relayed unchanged."""
     request = handler.request
-    body = request.body
+    if body is None:
+        body = request.body
     if not body:
         body = b"" if request.method in ("POST", "PUT", "PATCH") else None
-    stream = _Stream(handler, cache)
+    stream = _Stream(handler, cache, inject)
     client = SimpleAsyncHTTPClient(force_instance=True, max_body_size=MAX_BODY)
-    headers = _forward_headers(request, token)
+    headers = _forward_headers(request, token, plain=inject is not None)
     req = httpclient.HTTPRequest(
         url,
         method=request.method,
@@ -237,8 +288,20 @@ async def proxy_http(
     finally:
         client.close()
     if not getattr(stream, "_headers_sent", False):
-        # Empty body: headers were never flushed by body_cb.
+        # Empty body, or a page held for `inject`: headers were never flushed
+        # by body_cb.
         stream.flush_headers()
+    if stream.held is not None:
+        page = with_script(b"".join(stream.held), stream.inject)
+        stream.held = None
+        handler.set_header("Content-Length", len(page))
+        handler.write(page)
+        # Finished (and the request's slot freed) only once the browser has
+        # the page, as for a streamed reply.
+        try:
+            await stream._flushed(handler.flush())
+        except httputil.HTTPInputError:
+            return
     handler.finish()
 
 

@@ -30,7 +30,7 @@ from tornado.log import app_log
 
 from .connections import ProviderError
 from .handlers import Base, PathOnlyLogs
-from .hub import HOLDER_TIMEOUT, HubError, NotPermitted
+from .hub import BROKER_VALIDATIONS, HOLDER_TIMEOUT, HubError, NotPermitted
 
 # Calls per user per minute to the endpoints that may use a client secret.
 BROKER_LIMIT = 30
@@ -278,14 +278,22 @@ class BrokerBase(PathOnlyLogs, web.RequestHandler):
         if not self.provider.brokered:
             raise web.HTTPError(404, "not configured")
         scheme, _, token = self.request.headers.get("Authorization", "").partition(" ")
-        if scheme.lower() != "token" or not token:
+        if scheme.lower() != "token" or not token or len(token) > FIELD_MAX:
             raise web.HTTPError(401, "a Hub token is required")
+        # The limits below are by user, which a token only names once the Hub
+        # has checked it: so the checks in flight at once are limited, and a
+        # flood of tokens that are not valid cannot reach the rest of the router.
+        if self.settings["broker_validating"] >= BROKER_VALIDATIONS:
+            raise web.HTTPError(429, "too many requests")
+        self.settings["broker_validating"] += 1
         try:
             self.user_name = await self.settings["hub"].token_user(token)
         except NotPermitted:
             raise web.HTTPError(403, "this user may not use the assistant") from None
         except HubError:
             raise web.HTTPError(401, "not a valid Hub token") from None
+        finally:
+            self.settings["broker_validating"] -= 1
         # Revokes are counted apart: a revoke only ever ends a token, and one
         # refused because of other calls would leave the old token valid. Each
         # follows a refresh or a disconnect, so a user never needs more.
