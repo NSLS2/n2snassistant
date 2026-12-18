@@ -317,7 +317,9 @@ def server_page(
             ("Started", when(server.get("started"), now)),
             ("Last activity", when(server.get("last_activity"), now)),
         ]
-    rows += [(name, xhtml_escape(v) if v else "unknown") for name, v in versions]
+    rows += [
+        (name, xhtml_escape(v) if isinstance(v, str) and v else "unknown") for name, v in versions
+    ]
     table = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
     starting = STARTING_BODY if state == "pending:spawn" else ""
     return (
