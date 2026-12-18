@@ -7,6 +7,8 @@ needs: the target is always `{proxy_url}/user/<name>/<server>/opencode<path>`.
 
 from __future__ import annotations
 
+import re
+
 from tornado import httpclient, httputil, iostream, web, websocket
 from tornado.simple_httpclient import SimpleAsyncHTTPClient
 
@@ -178,14 +180,22 @@ class _Stream:
         return getattr(self, "_headers_sent", False)
 
 
+# A comment (to its end, or the page's if unclosed), skipped, or the first
+# script or end of the head outside one.
+SCRIPT_OR_HEAD_END = re.compile(
+    rb"<!--.*?(?:-->|\Z)|(<script\b|</head>)", re.IGNORECASE | re.DOTALL
+)
+
+
 def with_script(page: bytes, tag: bytes) -> bytes:
-    """`page` with `tag` before its first script (else before </head>), so
-    it runs before any of the page's own."""
-    lower = page.lower()
-    at = lower.find(b"<script")
-    if at < 0:
-        at = lower.find(b"</head>")
-    return page if at < 0 else page[:at] + tag + page[at:]
+    """`page` with `tag` before its first script or the end of its head,
+    whichever comes first outside comments, so it runs before any of the
+    page's own scripts."""
+    for match in SCRIPT_OR_HEAD_END.finditer(page):
+        if match.group(1):
+            at = match.start()
+            return page[:at] + tag + page[at:]
+    return page
 
 
 def _forward_headers(request: httputil.HTTPServerRequest, token: str, plain: bool = False):

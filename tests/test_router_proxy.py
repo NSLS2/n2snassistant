@@ -1353,6 +1353,10 @@ async def test_without_inject_the_page_and_the_request_are_untouched():
         (b"<head></head>", b"<head>T</head>"),
         (b"<HEAD><SCRIPT>", b"<HEAD>T<SCRIPT>"),
         (b"<p>no head</p>", b"<p>no head</p>"),
+        (b"<!-- <script> --><head><script>", b"<!-- <script> --><head>T<script>"),
+        (b"<!-- </head> --><head></head>", b"<!-- </head> --><head>T</head>"),
+        (b"<head><scripts-list><script>", b"<head><scripts-list>T<script>"),
+        (b"<!-- unclosed <script>", b"<!-- unclosed <script>"),
     ],
 )
 def test_the_script_goes_before_the_first_script_else_the_end_of_head(page, expected):
