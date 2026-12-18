@@ -535,10 +535,10 @@ def main() -> int:
         r.text[:400],
     )
     check(
-        "... with the Server button and a small JupyterHub link, not a JupyterHub button",
+        "... with the Server and JupyterHub buttons",
         'href="/_assistant/server">Server</a>' in r.text
-        and '<small><a href="/_assistant/hub">JupyterHub</a></small>' in r.text
-        and 'class="button " href="/_assistant/hub"' not in r.text,
+        and '<a class="button " href="/_assistant/hub">JupyterHub</a>' in r.text
+        and "<small><a" not in r.text,
         r.text[-800:],
     )
     r = s.get(ROUTER + "/", headers={"Sec-Fetch-Mode": "cors"}, allow_redirects=False)
@@ -798,8 +798,10 @@ def main() -> int:
         f"{r.status_code} {r.text[:200]}",
     )
     check(
-        "the connections page offers Home, then Open the assistant",
-        0 <= r.text.find(">Home</a>") < r.text.find(">Open the assistant</a>"),
+        "the connections page offers Home (filled), then Open the assistant",
+        0
+        <= r.text.find('<a class="button reversed" href="/">Home</a>')
+        < r.text.find('<a class="button" href="/_assistant/open">Open the assistant</a>'),
         r.text[-600:],
     )
     check("github token file starts empty", gh_file.read_text() == "", gh_file.read_text()[:20])

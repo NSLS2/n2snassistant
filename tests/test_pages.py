@@ -8,6 +8,7 @@ from n2snassistant.router.connections import EntraConnection
 from n2snassistant.router.github import GitHubApp
 from n2snassistant.router.handlers import STARTING_SCRIPT, Base, SignIn
 from n2snassistant.router.pages import (
+    COPY_SCRIPT,
     DEFAULT_TEMPLATE,
     QUOTES,
     START_FORM_SCRIPT,
@@ -157,8 +158,18 @@ def test_without_profiles_the_default_is_still_offered_with_a_hint():
 def test_the_profile_help_is_shown_with_the_profile_row_only():
     html = row({"profile": "", "path": "~/assistant", "default_path": "~/assistant", "choices": []})
     assert '<details class="help"><summary>How to add or change profiles' in html
-    assert "~/.config/n2snassistant.json" in html and "<pre>" in html
+    assert "~/.config/n2snassistant.json" in html
     assert "<details" not in landing_user("jdoe", "stopped", {}, PROVIDERS)
+
+
+def test_the_profile_help_has_the_example_and_a_json_check_in_copy_boxes():
+    html = row({"profile": "", "path": "~/assistant", "default_path": "~/assistant", "choices": []})
+    assert html.count('<div class="codebox"><pre class="copy">') == 2
+    check = (
+        "python3 -m json.tool ~/.config/n2snassistant.json &gt; /dev/null "
+        '&amp;&amp; echo "valid JSON"'
+    )
+    assert check in html and "line and column" in html
 
 
 def test_one_profile_still_offers_a_switch_to_the_default():
@@ -295,3 +306,9 @@ def test_every_page_has_the_start_form_script_and_the_waiting_page_both():
     for text in ("form.starts", "Starting your server; this takes a few seconds.", "aria-live"):
         assert text in START_FORM_SCRIPT
     assert "e.persisted" in START_FORM_SCRIPT and "b.disabled = false" in START_FORM_SCRIPT
+
+
+def test_every_page_adds_copy_buttons_only_where_the_clipboard_works():
+    assert COPY_SCRIPT in page_script(False) and COPY_SCRIPT in page_script(True)
+    for text in ("pre.copy", "navigator.clipboard", "isSecureContext", "'Copied'"):
+        assert text in COPY_SCRIPT

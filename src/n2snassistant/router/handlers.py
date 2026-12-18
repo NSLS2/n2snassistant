@@ -58,6 +58,7 @@ from ..urls import without_token
 from .hub import BROKER_CALL_TIMEOUT, HOLDER_TIMEOUT, HubError
 from .logs import PathOnlyLogs
 from .pages import (
+    COPY_SCRIPT,
     QUOTES,
     START_FORM_SCRIPT,
     STARTING_BODY,
@@ -354,7 +355,7 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
         self.set_header("Content-Security-Policy", f"{sandbox}frame-ancestors 'none'")
         self.set_header("X-Frame-Options", "DENY")
         self.set_header("Referrer-Policy", "same-origin")
-        script = START_FORM_SCRIPT + (STARTING_SCRIPT if refresh else "")
+        script = START_FORM_SCRIPT + COPY_SCRIPT + (STARTING_SCRIPT if refresh else "")
         if status >= 400:
             body = f'<div class="boxed warn">{body}</div>'
         self.finish(render(self.conf.page_template, title, body, script))
