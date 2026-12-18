@@ -104,10 +104,17 @@ table.status th { background: #eaeaea; }
 details.help { margin: 0 0 1.5em; }
 details.help summary { cursor: pointer; color: #105c78; }
 .codebox { position: relative; margin: 0 0 1em; }
-.codebox pre { margin: 0; padding: .6em 6em .6em .8em; overflow-x: auto;
-               background: #f7f7f7; border: 1px solid #c0c0c0; }
-.codebox .copy-button { position: absolute; top: .4em; right: .4em; margin: 0;
-                        padding: .1em .8em; font-size: 85%; }
+.codebox pre { margin: 0; padding: .8em 3em .8em 1em; overflow-x: auto; color: #333;
+               font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+               font-size: 90%; line-height: 1.5; background: #f6f8fa;
+               border: 1px solid #d0d7de; border-radius: 6px; }
+.codebox .copy-button { position: absolute; top: .4em; right: .4em; display: flex;
+                        align-items: center; justify-content: center; width: 2em;
+                        height: 2em; padding: 0; color: #636667; background: transparent;
+                        border: 1px solid transparent; border-radius: 4px; cursor: pointer; }
+.codebox .copy-button:hover, .codebox .copy-button:focus-visible {
+  color: #105c78; background: #fff; border-color: #d0d7de; }
+.codebox .copy-button svg { width: 1.1em; height: 1.1em; }
 </style></head>
 <body><h1>%%TITLE%%</h1>%%BODY%%%%SCRIPT%%</body></html>
 """.replace("</style>", STARTING_CSS + "</style>")
@@ -153,24 +160,37 @@ START_FORM_SCRIPT = """
 </script>
 """
 
-# On every page: a Copy button on each code box (pre.copy). Added by the script,
-# so a browser without the clipboard API shows no button that cannot work.
+# On every page: a copy icon in the corner of each code box (pre.copy). Added by
+# the script, so a browser without the clipboard API shows no button that cannot work.
 COPY_SCRIPT = """
 <script>
 (function () {
   if (!navigator.clipboard || !window.isSecureContext) { return; }
+  var svg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+  var icons = {
+    Copy: svg + '<rect x="8" y="8" width="12" height="12" rx="2"/>' +
+      '<path d="M16 4H6a2 2 0 0 0-2 2v10"/></svg>',
+    Copied: svg + '<path d="M5 12l5 5 9-10"/></svg>',
+    'Copy failed': svg + '<path d="M6 6l12 12M18 6L6 18"/></svg>'
+  };
+  function show(b, label) {
+    b.innerHTML = icons[label];
+    b.title = label;
+    b.setAttribute('aria-label', label);
+  }
   document.querySelectorAll('pre.copy').forEach(function (pre) {
     var b = document.createElement('button');
     b.type = 'button';
-    b.className = 'button copy-button';
-    b.textContent = 'Copy';
+    b.className = 'copy-button';
+    show(b, 'Copy');
     b.addEventListener('click', function () {
       navigator.clipboard.writeText(pre.textContent).then(function () {
-        b.textContent = 'Copied';
+        show(b, 'Copied');
       }, function () {
-        b.textContent = 'Copy failed';
+        show(b, 'Copy failed');
       });
-      setTimeout(function () { b.textContent = 'Copy'; }, 2000);
+      setTimeout(function () { show(b, 'Copy'); }, 2000);
     });
     pre.parentNode.insertBefore(b, pre);
   });
