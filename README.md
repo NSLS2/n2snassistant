@@ -535,7 +535,10 @@ OAuth app's user token; the apps' secrets must not be in a user's job, so:
   for them with the Hub API token of its server, which the router checks with
   the Hub (`GET /hub/api/user`), limited to 30 calls a minute per user, with
   revokes counted apart (30 more), so other calls never hold one back; a token
-  or code over 8 KiB is refused. A
+  or code over 8 KiB is refused. At most 20 of these checks run at once, on a
+  client of their own, so a flood of tokens that are not valid (which no user
+  limit counts) is answered with 429 and cannot slow the router's other Hub
+  calls. A
   browser cookie is not accepted there, and neither is the Hub token of a user
   who may not use the assistant (403): it must carry the custom scope
   `custom:n2snassistant:broker` (see below).

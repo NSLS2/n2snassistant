@@ -365,6 +365,7 @@ def make_app(args: argparse.Namespace) -> web.Application:
         connections=connections,
         broker_calls={},
         broker_revokes={},
+        broker_validating=0,
         assistant=options,
         signin_cache={},
         cookie_secret=cookie_secret,
