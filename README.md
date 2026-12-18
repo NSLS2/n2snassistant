@@ -653,6 +653,15 @@ replace it): the router reads it from `N2SNASSISTANT_GITHUB_CLIENT_SECRET`
 `--github-client-id` on the router and
 `AssistantServerExtension.github_client_id` on the server.
 
+A user token reaches a private repository only where the app is installed and
+the user can read it; public repositories need no installation. Repositories
+in a user's own account, such as private forks, need the app installed on that
+account, which only its owner can do, so the app must be public (installable
+by any account). Set `--github-app-slug` (`N2SNASSISTANT_GITHUB_APP_SLUG`,
+for example `example-assistant` from `https://github.com/apps/example-assistant`)
+and the GitHub panel of the Connections page links to the app's install page
+and to the user's GitHub settings for installed apps.
+
 **Slack.** A Slack app with PKCE and token rotation on and user scopes only
 (`assets/slack-app-manifest.yaml`: read scopes, no direct-message or write
 scope), redirect `<public url>/_assistant/slack/callback`. NSLS-II's Slack is a

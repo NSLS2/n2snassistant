@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import urllib.parse
 
+from tornado.escape import xhtml_escape
+
 from .connections import Provider, ProviderError
 
 
@@ -28,6 +30,7 @@ class GitHubApp(Provider):
         url: str = "https://github.com",
         api_url: str = "https://api.github.com",
         validate_cert: bool = True,
+        app_slug: str = "",
     ):
         super().__init__(validate_cert)
         self.client_id = client_id
@@ -35,6 +38,17 @@ class GitHubApp(Provider):
         self.redirect_uri = redirect_uri
         self.url = url.rstrip("/")
         self.api_url = api_url.rstrip("/")
+        if app_slug:
+            install = f"{self.url}/apps/{urllib.parse.quote(app_slug, safe='')}/installations/new"
+            settings = f"{self.url}/settings/installations"
+            self.help = (
+                "<p>The assistant reads repositories in organizations where the app is "
+                "installed, and public repositories. To let it read your own private "
+                f'repositories or forks, <a href="{xhtml_escape(install)}">install the app on '
+                "your account</a> and pick the repositories. You can change or remove this "
+                f'later in <a href="{xhtml_escape(settings)}">your GitHub settings</a>. Your '
+                "connection then reaches them at once, with no new sign-in.</p>"
+            )
 
     async def _token_request(self, form: dict) -> dict:
         body = urllib.parse.urlencode(

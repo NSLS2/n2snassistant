@@ -4,6 +4,8 @@ from types import SimpleNamespace
 from tornado import web
 
 from n2snassistant.router.connection_handlers import ConnectionsPage
+from n2snassistant.router.connections import EntraConnection
+from n2snassistant.router.github import GitHubApp
 from n2snassistant.router.handlers import STARTING_SCRIPT, Base, SignIn
 from n2snassistant.router.pages import (
     DEFAULT_TEMPLATE,
@@ -16,8 +18,10 @@ from n2snassistant.router.pages import (
 )
 
 PROVIDERS = {
-    "github": SimpleNamespace(name="github", title="GitHub", description="Read your repos."),
-    "m365": SimpleNamespace(name="m365", title="Microsoft 365", description="Mail."),
+    "github": SimpleNamespace(
+        name="github", title="GitHub", description="Read your repos.", help=""
+    ),
+    "m365": SimpleNamespace(name="m365", title="Microsoft 365", description="Mail.", help=""),
 }
 
 
@@ -72,6 +76,29 @@ def test_a_connection_panel_has_one_button_per_action():
         "Renew now" in connected and "Disconnect" in connected and "Connect GitHub" not in connected
     )
     assert "Connect GitHub" in ConnectionsPage.section(PROVIDERS["github"], {})
+
+
+def test_a_microsoft_365_panel_renders_without_help():
+    m365 = EntraConnection("m365", "Microsoft 365", "Mail.")
+    assert "Connect Microsoft 365" in ConnectionsPage.section(m365, {})
+
+
+def test_the_github_panel_links_to_installing_the_app_only_with_a_slug():
+    plain = GitHubApp("id", "fake-gh-secret", "https://assistant.example.org/cb")
+    assert plain.help == ""
+    app = GitHubApp(
+        "id",
+        "fake-gh-secret",
+        "https://assistant.example.org/cb",
+        url="https://git.example.org/",
+        app_slug="example-assistant",
+    )
+    install = 'href="https://git.example.org/apps/example-assistant/installations/new"'
+    settings = 'href="https://git.example.org/settings/installations"'
+    for state in ({}, {"connected": True, "login": "jdoe"}):
+        html = ConnectionsPage.section(app, state)
+        assert install in html and settings in html
+        assert "installations/new" not in ConnectionsPage.section(plain, state)
 
 
 def row(project):

@@ -149,6 +149,7 @@ class ConnectionsPage(ConnectionBase):
                 '<div class="boxed warn"><p>Last error: '
                 f"<code>{xhtml_escape(str(state['error'].get('error')))}</code></p></div>"
             )
+        body += provider.help
         icon = ICONS.get(name, "")
         return f'<div class="panel"><h3><span class="{icon}"></span> {title}</h3>{body}</div>'
 
