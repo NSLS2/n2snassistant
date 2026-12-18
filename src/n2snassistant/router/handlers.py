@@ -98,6 +98,11 @@ NEXT_MAX = 2048
 REQUESTS_PER_USER = 256
 ASSETS_PER_USER = 512
 WEBSOCKETS_PER_USER = 64
+# Request bodies held for the web UI at once, per user and for the whole
+# router: reserved by their Content-Length after sign-in, before any of the
+# body is read.
+BODY_PER_USER = 64 << 20
+BODY_TOTAL = 256 << 20
 ASSET_PREFIX = "/_assets/"
 ASSET_TIMEOUT = 60
 # "Open the assistant": the server running and signed in, then the web UI.
@@ -1043,12 +1048,17 @@ class NotHere(PathOnlyLogs, web.RequestHandler):
         raise web.HTTPError(404)
 
 
+@web.stream_request_body
 class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
     """The OpenCode web UI, HTTP and WebSocket, on the user's own host name. A
     request is the user's only with this host's session cookie (from Enter),
     the session's Hub token still valid and the user not signed out of the
     assistant since; a page load without one goes back to Open on the
-    router's host name."""
+    router's host name.
+
+    prepare() runs as soon as the headers are in (stream_request_body), so a
+    body is read only once the request is signed in, counted and its size
+    reserved (hold_body); every other handler gets the server's small limit."""
 
     @property
     def conf(self):
@@ -1118,6 +1128,45 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
         site = self.request.headers.get("Sec-Fetch-Site")
         if site not in (None, "same-origin", "none") and not is_navigation(self.request):
             raise web.HTTPError(403, "cross-site request refused")
+        self.hold_body()
+
+    body_held = 0
+    reading = False
+    chunks: list[bytes] | tuple = ()
+
+    def hold_body(self):
+        headers = self.request.headers
+        if "Transfer-Encoding" in headers:
+            raise web.HTTPError(411, "a request body needs a Content-Length")
+        value = headers.get("Content-Length", "0")
+        if not (value.isascii() and value.isdigit()):
+            raise web.HTTPError(400, "bad Content-Length")
+        size = int(value)
+        if size > self.settings["max_body_size"]:
+            raise web.HTTPError(413, "request body too large")
+        if size:
+            held = self.settings["bodies_held"]
+            if held.get(self.user_name, 0) + size > BODY_PER_USER:
+                raise web.HTTPError(429, "too many uploads at once")
+            if sum(held.values()) + size > BODY_TOTAL:
+                raise web.HTTPError(503, "too many uploads at once, try again later")
+            held[self.user_name] = held.get(self.user_name, 0) + size
+            self.body_held = size
+        self.chunks = []
+        self.reading = True
+        self.request.connection.set_max_body_size(size)
+
+    def data_received(self, chunk: bytes):
+        # Also called for the body of a request refused in prepare (up to the
+        # server's small limit), which is dropped.
+        if self.reading:
+            self.chunks.append(chunk)
+
+    def on_connection_close(self):
+        # WebSocketHandler's own does not end the body Tornado waits for
+        # (stream_request_body), which would then wait for ever.
+        web.RequestHandler.on_connection_close(self)
+        super().on_connection_close()
 
     async def ready(self) -> bool:
         """Server running and (when required) signed in, asked without side
@@ -1157,6 +1206,7 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
         return parsed.netloc == self.request.host and parsed.scheme == self.request.protocol
 
     async def get(self, path):
+        self.reading = False
         if self.request.headers.get("Upgrade", "").lower() == "websocket":
             self.target(path)  # a bad path is a plain 400, before the upgrade
             if self.ended or getattr(self, "_on_close_called", False):
@@ -1184,6 +1234,8 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
         return await self.http(path)
 
     async def http(self, path: str):
+        self.reading = False
+        body, self.chunks = b"".join(self.chunks), []
         page_load = self.request.method == "GET" and is_navigation(self.request)
         if page_load and not await self.ready():
             return self.back_to_open()
@@ -1193,6 +1245,7 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
             self,
             self.target(path),
             self.user_token,
+            body=body,
             validate_cert=self.conf.validate_cert,
             timeout=ASSET_TIMEOUT if self.is_asset else 24 * 3600,
             cache=self.is_asset,
@@ -1234,6 +1287,10 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
             self.relay.close()
         if getattr(self, "is_websocket", False) and self.get_status() == 101:
             self.forget()
+        elif self.reading:
+            # Gone before the whole body was in: no method runs and nothing is
+            # finished, so it is forgotten here.
+            self.forget()
 
     def on_finish(self):
         # Tornado also finishes the request when it accepts a WebSocket (101),
@@ -1245,6 +1302,15 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
         requests = self.settings["open_requests"].get(getattr(self, "user_name", None))
         if requests is not None:
             requests.discard(self)
+        self.chunks = []
+        if self.body_held:
+            held = self.settings["bodies_held"]
+            left = held.get(self.user_name, 0) - self.body_held
+            if left > 0:
+                held[self.user_name] = left
+            else:
+                held.pop(self.user_name, None)
+            self.body_held = 0
 
     ended = False
 

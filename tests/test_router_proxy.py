@@ -745,6 +745,7 @@ def ui_handler(
         headers=httputil.HTTPHeaders(headers or {}),
         path=path,
         host_name=f"{ui_label(SECRET, user)}.ui.example.org",
+        connection=SimpleNamespace(set_max_body_size=lambda size: None),
     )
     handler.get_secure_cookie = lambda name, max_age_days=None: (
         cookie if name == "__Host-assistant-ui" else None
@@ -760,6 +761,8 @@ def ui_handler(
             "started": 0,
             "signed_out": signed_out or {},
             "open_requests": {} if open_requests is None else open_requests,
+            "max_body_size": 16 << 20,
+            "bodies_held": {},
             "hub_auth": SimpleNamespace(
                 user_for_token=user_for_token,
                 access_scopes={"access:services!service=assistant"},

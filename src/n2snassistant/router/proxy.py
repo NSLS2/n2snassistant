@@ -192,12 +192,14 @@ async def proxy_http(
     url: str,
     token: str,
     *,
+    body: bytes | None = None,
     validate_cert: bool = True,
     timeout: float = 24 * 3600,
     cache: bool = False,
 ):
     request = handler.request
-    body = request.body
+    if body is None:
+        body = request.body
     if not body:
         body = b"" if request.method in ("POST", "PUT", "PATCH") else None
     stream = _Stream(handler, cache)

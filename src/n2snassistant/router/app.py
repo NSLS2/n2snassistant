@@ -88,6 +88,10 @@ from .slack import SlackApp
 
 # Seconds a request body may take to arrive.
 BODY_TIMEOUT = 120
+# The largest body read before a handler has checked who is asking: Tornado
+# holds it in memory before prepare() runs. The web UI raises it per request
+# after sign-in (OpenCode.hold_body); the router's own forms are far smaller.
+UNCHECKED_BODY_MAX = 64 << 10
 
 
 @dataclass
@@ -376,6 +380,8 @@ def make_app(args: argparse.Namespace) -> web.Application:
         signed_out={},
         signin_again={},
         open_requests={},
+        max_body_size=args.max_body_mb << 20,
+        bodies_held={},
         started=time.time(),
         # A browser WebSocket that has silently gone is closed, and its slot
         # and buffers freed (WEBSOCKETS_PER_USER, proxy.PENDING_MAX).
@@ -431,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
         ssl_options=ssl_ctx,
         # Behind the load balancers, which set the forwarded headers.
         xheaders=True,
-        max_body_size=args.max_body_mb << 20,
+        max_body_size=UNCHECKED_BODY_MAX,
         # A request body must arrive within this time: a slow sender cannot
         # hold its buffer open.
         body_timeout=BODY_TIMEOUT,

@@ -397,8 +397,14 @@ web UI host name at once (`REQUESTS_PER_USER`, `WEBSOCKETS_PER_USER` in
 `router/handlers.py`), each counted apart; one more is refused with `429`. A
 page load asks for about a hundred files at once, so the limits must stay well
 above that. A request counts until its reply from OpenCode is over, even when
-the browser has gone. A request body may be 16 MiB (`--max-body-mb`) and must arrive
-within 120 seconds. One user may have 8
+the browser has gone. A request body to the web UI may be 16 MiB
+(`--max-body-mb`) and must arrive within 120 seconds. It is read only after the
+request is signed in and counted,
+and must give its size (`Content-Length`): one user's bodies may hold 64 MiB at
+once and everyone's 256 MiB (`BODY_PER_USER`, `BODY_TOTAL`), past which the
+request is refused (`429`, `503`). Every other request body, read before
+anything checks who sent it, may be 64 KiB (`UNCHECKED_BODY_MAX` in
+`router/app.py`). One user may have 8
 hand-offs under way (`TICKETS_PER_USER`) and 16 web UI sessions
 (`SESSIONS_PER_USER`, one per browser; the oldest goes first).
 
