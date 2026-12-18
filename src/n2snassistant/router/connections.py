@@ -22,6 +22,8 @@ class Provider:
     name = ""
     title = ""
     description = ""
+    # HTML shown under the panel's buttons; written by the provider, never from input.
+    help = ""
     brokered = True
     login_hint = False
 

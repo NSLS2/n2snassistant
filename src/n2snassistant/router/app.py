@@ -179,6 +179,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--github-url", default=_env("GITHUB_URL", "https://github.com"))
     p.add_argument("--github-api-url", default=_env("GITHUB_API_URL", "https://api.github.com"))
     p.add_argument(
+        "--github-app-slug",
+        default=_env("GITHUB_APP_SLUG", ""),
+        help="the GitHub App's slug (github.com/apps/<slug>), for the Connections page's "
+        "link to install the app on a personal account; empty: no link",
+    )
+    p.add_argument(
         "--slack-client-id",
         default=_env("SLACK_CLIENT_ID"),
         help="client ID of the Slack app for the opt-in Slack connection (a read-only user "
@@ -307,6 +313,7 @@ def make_app(args: argparse.Namespace) -> web.Application:
             callback.format("github"),
             args.github_url,
             args.github_api_url,
+            app_slug=args.github_app_slug,
         )
     if args.slack_client_id:
         if not args.slack_enterprise_id:
