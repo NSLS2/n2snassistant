@@ -101,9 +101,13 @@ table.status th { background: #eaeaea; }
                   background: #fff; border: 1px solid #c0c0c0; }
 .project .button { margin: 0; padding: .4em 1em; }
 .project small { display: block; margin-top: .3em; color: #636667; }
-details.help { margin: -.5em 0 1.5em; }
+details.help { margin: 0 0 1.5em; }
 details.help summary { cursor: pointer; color: #105c78; }
-details.help pre { background: #f3f3f3; padding: .5em; overflow-x: auto; }
+.codebox { position: relative; margin: 0 0 1em; }
+.codebox pre { margin: 0; padding: .6em 6em .6em .8em; overflow-x: auto;
+               background: #f7f7f7; border: 1px solid #c0c0c0; }
+.codebox .copy-button { position: absolute; top: .4em; right: .4em; margin: 0;
+                        padding: .1em .8em; font-size: 85%; }
 </style></head>
 <body><h1>%%TITLE%%</h1>%%BODY%%%%SCRIPT%%</body></html>
 """.replace("</style>", STARTING_CSS + "</style>")
@@ -144,6 +148,31 @@ START_FORM_SCRIPT = """
       }
     });
     note.textContent = '';
+  });
+})();
+</script>
+"""
+
+# On every page: a Copy button on each code box (pre.copy). Added by the script,
+# so a browser without the clipboard API shows no button that cannot work.
+COPY_SCRIPT = """
+<script>
+(function () {
+  if (!navigator.clipboard || !window.isSecureContext) { return; }
+  document.querySelectorAll('pre.copy').forEach(function (pre) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'button copy-button';
+    b.textContent = 'Copy';
+    b.addEventListener('click', function () {
+      navigator.clipboard.writeText(pre.textContent).then(function () {
+        b.textContent = 'Copied';
+      }, function () {
+        b.textContent = 'Copy failed';
+      });
+      setTimeout(function () { b.textContent = 'Copy'; }, 2000);
+    });
+    pre.parentNode.insertBefore(b, pre);
   });
 })();
 </script>
@@ -229,7 +258,7 @@ PROFILE_HELP = """<details class="help"><summary>How to add or change profiles</
 read or write. List yours in <code>~/.config/n2snassistant.json</code>
 (edit it with any editor, for example from a JupyterLab terminal, a VDI desktop or any
 other console access to your home):</p>
-<pre>{
+<div class="codebox"><pre class="copy">{
   "default": "myproject1",
   "profiles": {
     "myproject1": {"dir": "~/myproject1"},
@@ -239,7 +268,7 @@ other console access to your home):</p>
       "rw": ["~/mywritabledir"]
     }
   }
-}</pre>
+}</pre></div>
 <ul>
 <li><code>dir</code>: the directory to start in, read-write. It must exist inside your home,
 be given by its real path (not through a symlink) and not be in a dot-directory such as
@@ -250,8 +279,13 @@ must exist. List only what the assistant needs, never a whole data area.</li>
 <li><code>default</code>: the profile listed first. A profile may not be called
 <code>default</code>: that name is kept for the site's default directory.</li>
 </ul>
-<p>Reload this page after saving the file: the list shows the new profiles, and the reason
-for any that is refused. Switching stops OpenCode and anything it is running.</p>
+<p>To check the file after saving it, run:</p>
+<div class="codebox"><pre class="copy">python3 -m json.tool ~/.config/n2snassistant.json \
+&gt; /dev/null &amp;&amp; echo "valid JSON"</pre></div>
+<p>This prints &ldquo;valid JSON&rdquo;, or the line and column of the first mistake (a
+missing comma or quote, or a comma after the last item). Reloading this page then checks
+each profile and shows any that is refused, with the reason. Switching stops OpenCode and
+anything it is running.</p>
 </details>"""
 
 
@@ -286,12 +320,12 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
     if providers:
         buttons += button("Connections", "/_assistant/connections")
     buttons += button("Server", "/_assistant/server")
+    buttons += button("JupyterHub", "/_assistant/hub")
     buttons += button("Sign out", "/_assistant/logout", "alt2")
     return (
         f"<p>Signed in to JupyterHub as <strong>{xhtml_escape(name)}</strong>.</p>"
         f'<table class="status">{table}</table>{profile_help}'
         f'<div class="actions">{buttons}</div>'
-        '<p><small><a href="/_assistant/hub">JupyterHub</a></small></p>'
     )
 
 

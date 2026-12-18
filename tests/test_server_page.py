@@ -48,11 +48,12 @@ def test_times_are_eastern_with_the_zone_and_summer_time():
     assert when(None, NOW) == "—"
 
 
-def test_the_landing_page_has_the_server_button_and_a_small_jupyterhub_link():
+def test_the_landing_page_has_server_and_jupyterhub_buttons_before_sign_out():
     html = landing_user("j", "running", {}, {})
     assert '<a class="button " href="/_assistant/server">Server</a>' in html
-    assert '<small><a href="/_assistant/hub">JupyterHub</a></small>' in html
-    assert 'class="button " href="/_assistant/hub"' not in html
+    hub = '<a class="button " href="/_assistant/hub">JupyterHub</a>'
+    assert hub in html and "<small><a" not in html
+    assert html.index(hub) < html.index('href="/_assistant/logout"')
 
 
 class FakeHTTP:
