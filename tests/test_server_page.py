@@ -231,6 +231,8 @@ def versions_page(status):
 
         async def server_api(self, name, token, path, **kwargs):
             assert path == "/assistant/status"
+            # A hung server must not hold up the page's Stop and Delete.
+            assert kwargs.get("timeout", 30) <= 5
             if isinstance(status, Exception):
                 raise status
             return status

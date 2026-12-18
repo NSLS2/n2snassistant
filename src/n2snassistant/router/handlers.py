@@ -105,6 +105,8 @@ WEBSOCKETS_PER_USER = 64
 BODY_PER_USER = 64 << 20
 BODY_TOTAL = 256 << 20
 ASSET_PREFIX = "/_assets/"
+# Seconds the Server page waits for the server's versions.
+VERSION_TIMEOUT = 3
 ASSET_TIMEOUT = 60
 # "Open the assistant": the server running and signed in, then the web UI.
 OPEN_URL = "/_assistant/open"
@@ -516,17 +518,21 @@ TOUCH_FIX = """\
   const TOUCH = "%TOUCH%";
   const KEY = "assistant.touchBar";
   let setting = null;
-  try {
-    const url = new URL(location.href);
-    const chosen = url.searchParams.get("%PARAM%");
-    if (chosen !== null) {
-      if (chosen === "hide" || chosen === "show") localStorage.setItem(KEY, chosen);
+  try { setting = localStorage.getItem(KEY); } catch (e) {}
+  const url = new URL(location.href);
+  const chosen = url.searchParams.get("%PARAM%");
+  if (chosen !== null) {
+    // This page follows the choice even if the browser will not keep it.
+    setting = chosen === "hide" || chosen === "show" ? chosen : null;
+    try {
+      if (setting) localStorage.setItem(KEY, setting);
       else localStorage.removeItem(KEY);
+    } catch (e) {}
+    try {
       url.searchParams.delete("%PARAM%");
       history.replaceState(history.state, "", url);
-    }
-    setting = localStorage.getItem(KEY);
-  } catch (e) {}
+    } catch (e) {}
+  }
   if (setting === "show") return;
   const match = window.matchMedia.bind(window);
   const narrow = setting === "hide"
@@ -779,8 +785,10 @@ class ServerPage(Base):
         status = {}
         if state == "running":
             try:
+                # Only for the versions: a server that hangs must not hold
+                # up Stop and Delete.
                 status = await self.hub.server_api(
-                    self.user_name, self.user_token, "/assistant/status"
+                    self.user_name, self.user_token, "/assistant/status", timeout=VERSION_TIMEOUT
                 )
             except HubError:
                 pass

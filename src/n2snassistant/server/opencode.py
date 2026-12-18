@@ -322,8 +322,14 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
                         return False
                     # Shown on the router's Server page; /api/info is marked
                     # experimental in OpenCode 2.5.1, so it may go missing.
+                    # Kept with the launcher's pid: simpervisor restarts a
+                    # failed launcher without this check, and that one may run
+                    # another OpenCode.
                     version = body.get("version")
-                    self.state["opencode_version"] = version if isinstance(version, str) else None
+                    self.state["opencode_version"] = (
+                        getattr(self.state.get("proc"), "pid", None),
+                        version if isinstance(version, str) else None,
+                    )
                     return True
             except aiohttp.ClientConnectionError:
                 return False

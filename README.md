@@ -400,8 +400,9 @@ n2snassistant), **Your server** (the server extension of the user's running
 server, from its `/assistant/status`) and **OpenCode** (the version the
 user's OpenCode server gave in `GET /api/info` when it started, which
 OpenCode 2.5.1 marks experimental). One that cannot be read shows as
-"unknown"; a server older than the router shows its own version, so a
-restart is due. `/_assistant/health` names the router's version too
+"unknown" (a server older than 0.1.0 does not report one); a server that
+shows an older version than the router's started before an update and needs a
+restart. `/_assistant/health` names the router's version too
 (`{"status": "ok", "version": "..."}`), and the router logs it at start.
 
 The version comes from the installed package's metadata

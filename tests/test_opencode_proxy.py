@@ -78,7 +78,7 @@ def fake_handler(port):
         log=logging.getLogger("test"),
         get_request_headers_override=lambda: {"Authorization": "Basic secret"},
         assistant=SimpleNamespace(unverified_listener=False),
-        state={},
+        state={"proc": SimpleNamespace(pid=4242)},
     )
     handler.listener_is_ours = lambda: OpenCodeProxyHandler.listener_is_ours(handler)
     return handler
@@ -187,8 +187,9 @@ async def test_unverified_listener_is_for_development_only(backend, monkeypatch)
     handler.assistant.unverified_listener = True
     assert await OpenCodeProxyHandler._http_ready_func(handler, None) is True
     assert backend.seen == ["Basic secret"]
-    # Only the version is kept, for the router's Server page.
-    assert handler.state == {"opencode_version": "2.5.1"}
+    # Only the version is kept, for the router's Server page, with the
+    # launcher it came from.
+    assert handler.state["opencode_version"] == (4242, "2.5.1")
 
 
 async def test_a_reply_without_a_version_is_still_ready(monkeypatch):
@@ -208,11 +209,11 @@ async def test_a_reply_without_a_version_is_still_ready(monkeypatch):
         assert await OpenCodeProxyHandler._http_ready_func(handler, None) is True
     finally:
         await runner.cleanup()
-    assert handler.state == {"opencode_version": None}
+    assert handler.state["opencode_version"] == (4242, None)
 
 
 async def test_a_stopped_sandbox_forgets_its_opencode_version():
-    state = {"opencode_version": "2.5.1", "may_start": True}
+    state = {"opencode_version": (4242, "2.5.1"), "may_start": True}
     await opencode.stop_in(state)
     assert "opencode_version" not in state
 

@@ -117,11 +117,14 @@ class StatusHandler(_AssistantAPI):
             reply = await self.holder_call("status")
         proc = self.opencode_state.get("proc")
         reply["version"] = __version__
+        pid, version = self.opencode_state.get("opencode_version", (None, None))
+        if pid is None or getattr(proc, "pid", None) != pid:
+            version = None
         reply["opencode"] = {
             "running": proc is not None and getattr(proc, "running", True),
             "port": self.opencode_state.get("port"),
             "address": self.opencode_state.get("address"),
-            "version": self.opencode_state.get("opencode_version"),
+            "version": version,
         }
         reply["signin_required"] = self.assistant.require_signin
         profiles, note = read_profiles(self.assistant.site_cwd)
