@@ -19,6 +19,14 @@ c.JupyterHub.db_url = "sqlite:///" + os.path.join(run, "jupyterhub.sqlite")
 c.JupyterHub.cookie_secret_file = os.path.join(run, "cookie_secret")
 c.ConfigurableHTTPProxy.pid_file = os.path.join(run, "chp.pid")
 c.JupyterHub.allow_named_servers = True
+# E2E_SUBDOMAIN=1: each user's server on a host name of its own below the
+# Hub's, routed by the proxy by Host (the Hub starts it with --host-routing).
+# The Hub's session cookie is then for that domain, so the Hub is used by its
+# name, as in production; it resolves to the loopback address.
+hub_url = "http://127.0.0.1:18000"
+if os.environ.get("E2E_SUBDOMAIN") == "1":
+    hub_url = "http://hub.localhost:18000"
+    c.JupyterHub.subdomain_host = hub_url
 c.JupyterHub.cleanup_servers = True
 
 c.JupyterHub.authenticator_class = "dummy"
@@ -87,7 +95,7 @@ c.JupyterHub.services = [
             "--ui-url",
             "http://localhost:8700",
             "--hub-url",
-            "http://127.0.0.1:18000",
+            hub_url,
             "--login-domain",
             "example.org",
             "--github-client-id",

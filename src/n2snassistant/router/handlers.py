@@ -1323,17 +1323,23 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
         page_load = self.request.method == "GET" and is_navigation(self.request)
         if page_load and not await self.ready():
             return self.back_to_open()
-        if self.ended:  # Sign out while ready() waited
+        url = self.target(path)
+        try:
+            host = await self.hub.server_host(self.user_name, self.user_token)
+        except HubError as e:
+            raise web.HTTPError(502, f"hub: {e.message}") from None
+        if self.ended:  # Sign out while ready() or the Hub waited
             raise web.HTTPError(403, "signed out")
         await proxy_http(
             self,
-            self.target(path),
+            url,
             self.user_token,
             body=body,
             validate_cert=self.conf.validate_cert,
             timeout=ASSET_TIMEOUT if self.is_asset else 24 * 3600,
             cache=self.is_asset,
             inject=TOUCH_FIX_TAG if page_load else None,
+            host=host,
         )
 
     def select_subprotocol(self, subprotocols):
@@ -1353,6 +1359,7 @@ class OpenCode(PathOnlyLogs, websocket.WebSocketHandler):
                 self.user_token,
                 getattr(self, "_subprotocols", None),
                 validate_cert=self.conf.validate_cert,
+                host=await self.hub.server_host(self.user_name, self.user_token),
             )
         except Exception as e:  # noqa: BLE001
             app_log.warning("websocket to %r failed: %r", urllib.parse.urlsplit(url).path, str(e))

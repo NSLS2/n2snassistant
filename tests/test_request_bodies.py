@@ -40,6 +40,9 @@ async def router(monkeypatch):
         sent.append(body)
         handler.finish(b"ok")
 
+    async def server_host(user, token):
+        return ""
+
     monkeypatch.setattr(handlers, "proxy_http", proxy_http)
     settings = {
         "open_requests": {},
@@ -48,7 +51,9 @@ async def router(monkeypatch):
         "gate": asyncio.Event(),
         "max_body_size": MAX_BODY,
         "assistant": SimpleNamespace(validate_cert=True),
-        "hub": SimpleNamespace(server_url=lambda user, path: "http://backend" + path),
+        "hub": SimpleNamespace(
+            server_url=lambda user, path: "http://backend" + path, server_host=server_host
+        ),
     }
     app = web.Application([("/form", Form), ("/(.*)", SignedIn)], **settings)
     sock, port = bind_unused_port()
