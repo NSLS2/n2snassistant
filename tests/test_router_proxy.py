@@ -446,6 +446,28 @@ def test_only_refusals_are_held_back(caplog, clock):
     assert len(access_lines(caplog, "/api/event", 500)) == 1
 
 
+def test_the_refusal_table_stays_within_its_limit(caplog, clock):
+    from n2snassistant.router import logs
+
+    for i in range(logs.MAX_DENIED + 500):
+        assert len(access_lines(caplog, f"/p{i}", 403)) == 1
+    assert len(logs._denied) == logs.MAX_DENIED
+    # The newest refusal is still remembered, the oldest was forgotten.
+    assert access_lines(caplog, f"/p{logs.MAX_DENIED + 499}", 403) == []
+    assert len(access_lines(caplog, "/p0", 403)) == 1
+    assert len(logs._denied) == logs.MAX_DENIED
+
+
+def test_expired_refusals_are_dropped_from_the_table(caplog, clock):
+    from n2snassistant.router import logs
+
+    for i in range(10):
+        access_lines(caplog, f"/p{i}", 403)
+    clock[0] += 61
+    access_lines(caplog, "/new", 403)
+    assert list(logs._denied) == [("192.0.2.1", "/new")]
+
+
 def test_the_exception_log_and_the_access_log_agree_on_a_refusal(caplog, clock):
     def one_refused_request():
         request = access_request("/api/event")
