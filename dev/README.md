@@ -36,6 +36,13 @@ it from the router's redirect). The machine must resolve names under
 systemd-resolved do; if it does not, add the name the test prints to
 `/etc/hosts`.
 
+`E2E_SUBDOMAIN=1 pixi run e2e` runs the same checks with the Hub giving each
+user's server a host name of its own (`c.JupyterHub.subdomain_host`,
+`hub.localhost:18000`, and the Hub's proxy routing by `Host`). The Hub and the
+router's `--hub-url` are then on `hub.localhost:18000`, the Hub's session cookie
+being for that domain; the test first checks that the Hub API gives the server
+a URL on its own host name. CI runs both modes.
+
 Another account on the same machine can reach these loopback ports. The test
 Hub therefore takes only a password made for that run, and the smoke test
 sends its token only to a port this user holds (on macOS, which has no

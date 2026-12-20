@@ -198,7 +198,9 @@ def with_script(page: bytes, tag: bytes) -> bytes:
     return page
 
 
-def _forward_headers(request: httputil.HTTPServerRequest, token: str, plain: bool = False):
+def _forward_headers(
+    request: httputil.HTTPServerRequest, token: str, plain: bool = False, host: str = ""
+):
     headers = httputil.HTTPHeaders()
     for name, value in request.headers.get_all():
         lower = name.lower()
@@ -223,6 +225,11 @@ def _forward_headers(request: httputil.HTTPServerRequest, token: str, plain: boo
     headers["X-Forwarded-For"] = request.remote_ip
     headers["X-Forwarded-Proto"] = request.protocol
     headers["X-Forwarded-Host"] = request.host
+    # The Hub proxy routes by this name when the Hub gives each user a host
+    # name of their own (HubClient.server_host); the connection, and the name
+    # TLS checks, stay the proxy's.
+    if host:
+        headers["Host"] = host
     return headers
 
 
@@ -243,6 +250,7 @@ async def proxy_http(
     timeout: float = 24 * 3600,
     cache: bool = False,
     inject: bytes | None = None,
+    host: str = "",
 ):
     """`inject`: added to an HTML page (200, uncompressed, up to INJECT_MAX)
     before its first script; any other reply is relayed unchanged."""
@@ -253,7 +261,7 @@ async def proxy_http(
         body = b"" if request.method in ("POST", "PUT", "PATCH") else None
     stream = _Stream(handler, cache, inject)
     client = SimpleAsyncHTTPClient(force_instance=True, max_body_size=MAX_BODY)
-    headers = _forward_headers(request, token, plain=inject is not None)
+    headers = _forward_headers(request, token, plain=inject is not None, host=host)
     req = httpclient.HTTPRequest(
         url,
         method=request.method,
@@ -354,8 +362,9 @@ class WebSocketRelay:
         token: str,
         subprotocols,
         validate_cert: bool = True,
+        host: str = "",
     ):
-        headers = _forward_headers(self.handler.request, token)
+        headers = _forward_headers(self.handler.request, token, host=host)
         req = httpclient.HTTPRequest(url, headers=headers, validate_cert=validate_cert)
 
         def on_message(message):

@@ -27,7 +27,10 @@ ROUTER = "http://127.0.0.1:8700"
 UI_HOST = "http://localhost:8700"
 UI = None
 OPEN = ROUTER + "/_assistant/open"
-HUB = "http://127.0.0.1:18000"
+# E2E_SUBDOMAIN=1: the Hub routes each user's server by a host name of its own
+# below the Hub's (dev/jupyterhub_config.py).
+SUBDOMAIN = os.environ.get("E2E_SUBDOMAIN") == "1"
+HUB = "http://hub.localhost:18000" if SUBDOMAIN else "http://127.0.0.1:18000"
 GITHUB = "http://127.0.0.1:8610"
 SLACK = "http://127.0.0.1:8620"
 ENTRA = "http://127.0.0.1:8600"
@@ -210,6 +213,21 @@ def main() -> int:
             break
         time.sleep(1)
     check("server oc running", status.get("server") == "running", json.dumps(status))
+    if SUBDOMAIN:
+        # The mode is really on: the Hub gives the server a host name of its own,
+        # which the router must send for every check below to pass.
+        hub_xsrf = [c.value for c in s.cookies if c.name == "_xsrf" and c.path == "/hub/"][-1]
+        model = s.get(
+            HUB + f"/hub/api/users/{USER}",
+            headers={"X-XSRFToken": hub_xsrf, "Referer": HUB + "/hub/", "Sec-Fetch-Mode": "cors"},
+            timeout=10,
+        ).json()
+        url = (model.get("servers") or {}).get("oc", {}).get("url", "")
+        check(
+            "subdomain mode: the server's url is on a host name of its own",
+            urllib.parse.urlsplit(url).netloc.endswith(".hub.localhost:18000"),
+            url,
+        )
 
     # 4. Next page load: the silent Entra sign-in, then the landing page.
     r = s.get(ROUTER + "/_assistant/signin", allow_redirects=False)
@@ -310,7 +328,14 @@ def main() -> int:
     )
     check(
         "the web UI host's session is not a router cookie, and the other way round",
-        {c.name for c in s.cookies if c.domain.endswith("localhost")} == {"assistant-ui"}
+        # The Hub's own cookies in subdomain mode (hub.localhost and below it)
+        # never reach the web UI's host name.
+        {
+            c.name
+            for c in s.cookies
+            if c.domain.endswith("localhost") and not c.domain.endswith("hub.localhost")
+        }
+        == {"assistant-ui"}
         and "assistant-ui" not in {c.name for c in s.cookies if c.domain == "127.0.0.1"},
         [(c.name, c.domain) for c in s.cookies],
     )

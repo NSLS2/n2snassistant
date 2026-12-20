@@ -4,7 +4,7 @@ the user's OAuth token (user-limited scopes), never with the service's."""
 from __future__ import annotations
 
 import json
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from tornado.httpclient import AsyncHTTPClient, HTTPClientError, HTTPRequest
 
@@ -58,11 +58,23 @@ class HubClient:
         )
         self.broker_http = AsyncHTTPClient(force_instance=True, max_clients=BROKER_VALIDATIONS)
         self.server_calls: dict[tuple[str, bool], int] = {}
+        # The host name of each user's server, from the Hub API ("" when the Hub
+        # routes by path only); see server_host.
+        self.server_hosts: dict[str, str] = {}
 
     async def _request(
-        self, url: str, token: str, method: str = "GET", body=None, timeout: float = 30, http=None
+        self,
+        url: str,
+        token: str,
+        method: str = "GET",
+        body=None,
+        timeout: float = 30,
+        http=None,
+        host: str = "",
     ) -> dict | None:
         headers = {"Authorization": f"token {token}", "Accept": "application/json"}
+        if host:
+            headers["Host"] = host
         if body is not None:
             headers["Content-Type"] = "application/json"
             body = json.dumps(body)
@@ -107,7 +119,15 @@ class HubClient:
         url = f"{self.api_url}/users/{quote(name)}"
         if include_stopped:
             url += "?include_stopped_servers=1"
-        return await self._request(url, token)
+        model = await self._request(url, token)
+        server = self.server_model(model or {})
+        if server:
+            # With the Hub's subdomain_host the server's url is a full URL on a
+            # host name of the user's own; without it, a path.
+            self.server_hosts[name] = urlsplit(str(server.get("url") or "")).netloc
+        else:
+            self.server_hosts.pop(name, None)
+        return model
 
     async def token_user(self, token: str) -> str:
         """The Hub user a token belongs to, when it carries BROKER_SCOPE: the one
@@ -167,6 +187,15 @@ class HubClient:
         base = f"{self.proxy_url}/user/{quote(name)}/{quote(self.server_name)}"
         return base + path
 
+    async def server_host(self, name: str, token: str) -> str:
+        """The `Host` the Hub proxy routes the user's server by, "" for none.
+        The connection still goes to proxy_url (TLS checks the proxy's own
+        name), so a wrong value can only miss on the Hub's own proxy: the
+        user's token never goes anywhere else."""
+        if name not in self.server_hosts:
+            await self.user_model(name, token)
+        return self.server_hosts.get(name, "")
+
     async def server_api(
         self,
         name: str,
@@ -191,6 +220,7 @@ class HubClient:
                 body=body,
                 timeout=timeout,
                 http=self.server_http,
+                host=await self.server_host(name, token),
             )
         finally:
             self.server_calls[key] -= 1

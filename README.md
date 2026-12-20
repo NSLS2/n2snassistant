@@ -290,6 +290,13 @@ for them, which must pass the browser's `Host` on unchanged. The router's host
 name must not be a name below `--ui-url`'s (those are the web UI's, or a 404).
 OAuth redirect URIs stay on the router's host name.
 
+The Hub may give each user's Jupyter server a host name of its own
+(`c.JupyterHub.subdomain_host`), so that its proxy routes by `Host`. The router
+still connects to `--proxy-url` and sends, as `Host`, the host name of the
+server's URL in the Hub API (`abcd.hub.example.org`). The connection, and the
+name TLS checks, stay the proxy's. Without `subdomain_host` that URL is a path
+and the router sends the proxy's own name, as before.
+
 ## Icons
 
 The router answers OpenCode's own icon and manifest paths itself, so the tab,

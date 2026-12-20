@@ -74,6 +74,12 @@ jobs:
           N2SNASSISTANT_PUBLISH_ADDRESS: ""
         run: pixi run --locked e2e
 
+      - name: End-to-end with a host name per user (the Hub's subdomain_host)
+        env:
+          N2SNASSISTANT_PUBLISH_ADDRESS: ""
+          E2E_SUBDOMAIN: "1"
+        run: pixi run --locked e2e
+
       - name: Logs on failure
         if: failure()
         run: |

@@ -11,6 +11,13 @@ from n2snassistant.router.slack import AUTH_TEST_TIMEOUT
 from n2snassistant.server.holder import CONNECTION_TIMEOUT, ENTRA_TIMEOUT
 
 
+def hub_client():
+    """A client that knows j's server has no host name of its own."""
+    client = HubClient("http://hub/hub/api", "http://hub", "oc")
+    client.server_hosts["j"] = ""
+    return client
+
+
 class FakeHTTP:
     def __init__(self):
         self.requests = []
@@ -21,7 +28,7 @@ class FakeHTTP:
 
 
 async def test_a_hub_call_waits_30_seconds_unless_told_otherwise():
-    client = HubClient("http://hub/hub/api", "http://hub", "oc")
+    client = hub_client()
     client.server_http = FakeHTTP()
     await client.server_api("j", "t", "/assistant/status")
     await client.server_api(
@@ -104,7 +111,7 @@ async def test_a_user_has_at_most_three_calls_to_their_server_in_flight():
             await gate.wait()
             return SimpleNamespace(body=b"")
 
-    client = HubClient("http://hub/hub/api", "http://hub", "oc")
+    client = hub_client()
     client.server_http = Stalled()
     calls = [
         asyncio.ensure_future(client.server_api("j", "t", "/x"))
@@ -131,7 +138,7 @@ async def test_a_sign_out_is_counted_apart_one_at_a_time():
             await gate.wait()
             return SimpleNamespace(body=b"")
 
-    client = HubClient("http://hub/hub/api", "http://hub", "oc")
+    client = hub_client()
     client.server_http = Stalled()
     busy = [asyncio.ensure_future(client.server_api("j", "t", "/x")) for _ in range(3)]
     out = asyncio.ensure_future(client.server_api("j", "t", "/logout", limited=False))
@@ -150,7 +157,7 @@ async def test_an_unreachable_server_is_a_hub_error():
         async def fetch(self, req):
             raise ConnectionRefusedError("refused")
 
-    client = HubClient("http://hub/hub/api", "http://hub", "oc")
+    client = hub_client()
     client.server_http = Refused()
     with pytest.raises(HubError) as e:
         await client.server_api("j", "t", "/assistant/auth/logout", limited=False)
