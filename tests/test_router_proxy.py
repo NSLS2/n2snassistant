@@ -33,6 +33,7 @@ from n2snassistant.router.handlers import (
     local_path,
     ui_label,
 )
+from n2snassistant.router.logs import PathOnlyLogs
 from n2snassistant.router.pages import DEFAULT_TEMPLATE
 from n2snassistant.router.proxy import (
     FRAME_COST,
@@ -394,6 +395,73 @@ def test_the_access_log_leaves_out_the_query(caplog):
         log_request(handler)
     assert "/_assistant/slack/callback" in caplog.text
     assert "SECRET" not in caplog.text
+
+
+def access_request(path, ip="192.0.2.1"):
+    return SimpleNamespace(
+        method="GET", uri=path, path=path, remote_ip=ip, request_time=lambda: 0.01
+    )
+
+
+def access_lines(caplog, path, status, ip="192.0.2.1"):
+    caplog.clear()
+    handler = SimpleNamespace(get_status=lambda: status, request=access_request(path, ip))
+    with caplog.at_level("INFO", logger="tornado.access"):
+        log_request(handler)
+    return [r for r in caplog.records if r.name == "tornado.access"]
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A clock for the refusal log; the table of recent refusals starts empty."""
+    now = [1000.0]
+    monkeypatch.setattr("n2snassistant.router.logs.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("n2snassistant.router.logs._denied", {})
+    return now
+
+
+def test_the_balancers_health_check_is_not_logged_unless_it_fails(caplog, clock):
+    assert access_lines(caplog, "/_assistant/health", 200) == []
+    assert len(access_lines(caplog, "/_assistant/health", 500)) == 1
+    assert len(access_lines(caplog, "/_assistant/status", 200)) == 1
+
+
+def test_a_refusal_repeated_within_a_minute_is_logged_once(caplog, clock):
+    assert len(access_lines(caplog, "/api/event", 403)) == 1
+    assert access_lines(caplog, "/api/event", 403) == []
+    clock[0] += 61
+    assert len(access_lines(caplog, "/api/event", 403)) == 1
+
+
+def test_a_refusal_for_another_client_or_path_is_still_logged(caplog, clock):
+    assert len(access_lines(caplog, "/api/event", 403)) == 1
+    assert len(access_lines(caplog, "/api/event", 403, ip="192.0.2.2")) == 1
+    assert len(access_lines(caplog, "/api/other", 403)) == 1
+    assert len(access_lines(caplog, "/api/event", 401, ip="192.0.2.3")) == 1
+
+
+def test_only_refusals_are_held_back(caplog, clock):
+    assert len(access_lines(caplog, "/api/event", 403)) == 1
+    assert len(access_lines(caplog, "/api/event", 200)) == 1
+    assert len(access_lines(caplog, "/api/event", 500)) == 1
+
+
+def test_the_exception_log_and_the_access_log_agree_on_a_refusal(caplog, clock):
+    def one_refused_request():
+        request = access_request("/api/event")
+        handler = SimpleNamespace(
+            request=request, get_status=lambda: 403, _request_summary=lambda: "GET /api/event"
+        )
+        caplog.clear()
+        with caplog.at_level("INFO"):
+            PathOnlyLogs.log_exception(
+                handler, web.HTTPError, web.HTTPError(403, "no session"), None
+            )
+            log_request(handler)
+        return sorted(r.name for r in caplog.records if r.name.startswith("tornado."))
+
+    assert one_refused_request() == ["tornado.access", "tornado.general"]  # the first of them
+    assert one_refused_request() == []  # its repeat: both lines held back
 
 
 class StalledPeer:

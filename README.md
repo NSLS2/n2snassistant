@@ -197,7 +197,10 @@ sequenceDiagram
   `/_assistant/callback` (Entra), `/_assistant/status`, `/_assistant/logout`
   (a GET asks, the sign-out is a same-origin POST), `/_assistant/health`.
   The router's access log has paths only, never the query string (OAuth codes
-  and state), and after the Hub sign-in it returns only to a path on its own
+  and state). It leaves out the balancer's successful `/_assistant/health`
+  checks, and logs a refusal (401 or 403) once a minute for each client address
+  and path, because a stale browser tab asks for the event stream about once a
+  second. After the Hub sign-in the router returns only to a path on its own
   host. No cookie crosses the router in either direction (the request carries
   the user's Hub token instead), so nothing in the sandbox can read the
   router's cookies or set one through a response; the extension drops
