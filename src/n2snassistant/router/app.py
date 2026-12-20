@@ -86,6 +86,7 @@ from .handlers import (
 )
 from .hub import HubClient
 from .icons import ICON_ROUTES
+from .logs import repeated_denial
 from .pages import DEFAULT_TEMPLATE, StaticFiles
 from .slack import SlackApp
 
@@ -248,6 +249,11 @@ def log_request(handler: web.RequestHandler) -> None:
     """Tornado's access log line without the query string, which holds OAuth
     codes and state (and a Hub token, for a WebSocket that sends one)."""
     status = handler.get_status()
+    r = handler.request
+    if status < 400 and r.path == "/_assistant/health":  # the balancer's check, every second
+        return
+    if status in (401, 403) and repeated_denial(r):
+        return
     log = (
         access_log.info
         if status < 400
@@ -255,7 +261,6 @@ def log_request(handler: web.RequestHandler) -> None:
         if status < 500
         else access_log.error
     )
-    r = handler.request
     log("%d %s %s (%s) %.2fms", status, r.method, r.path, r.remote_ip, 1000.0 * r.request_time())
 
 
