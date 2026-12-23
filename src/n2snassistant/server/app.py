@@ -190,6 +190,13 @@ class AssistantServerExtension(ExtensionApp):
     )
     cwd_note = Unicode("", help="Why the user's settings gave no profile (set at start).")
     site_cwd = Unicode("", help="The site's default directory, expanded (set at start).")
+    opencode_versions_dir = Unicode(
+        "",
+        help='Directory holding the OpenCode builds a user may pick with "opencode" in '
+        "their settings file (one directory per version, each an npm project with "
+        "@opencode/cli, passed to the launcher as --opencode2-dir). Empty: the setting "
+        "is off and the launcher's default build is used.",
+    ).tag(config=True)
     opencode_port = Int(0, help="Fixed port for the web server; 0 picks one from the range.").tag(
         config=True
     )
@@ -242,6 +249,10 @@ class AssistantServerExtension(ExtensionApp):
                 "user_domains are required when client_id is set"
             )
         self.creds_dir = self._expand(self.creds_dir) if self.creds_dir else ""
+        # Absolute: the launch module changes directory before the launcher
+        # reads --opencode2-dir.
+        if self.opencode_versions_dir:
+            self.opencode_versions_dir = os.path.abspath(self._expand(self.opencode_versions_dir))
         # Not resolved below the home: the launch module refuses to start in
         # it while it is reached through a symlink (one could have been put
         # there by an earlier sandbox that can write its parent).

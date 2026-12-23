@@ -30,7 +30,7 @@ from tornado import web
 from .. import __version__
 from .holder_client import HolderError
 from .opencode import restart_in, stop_in
-from .settings import DEFAULT, Profile, read_profiles, remember, shown, usable
+from .settings import DEFAULT, Profile, opencode_version, read_profiles, remember, shown, usable
 
 
 class _AssistantAPI(APIHandler):
@@ -120,11 +120,18 @@ class StatusHandler(_AssistantAPI):
         pid, version = self.opencode_state.get("opencode_version", (None, None))
         if pid is None or getattr(proc, "pid", None) != pid:
             version = None
+        next_choice, next_note = opencode_version(self.assistant.opencode_versions_dir)
+        running = proc is not None and getattr(proc, "running", True)
         reply["opencode"] = {
-            "running": proc is not None and getattr(proc, "running", True),
+            "running": running,
             "port": self.opencode_state.get("port"),
             "address": self.opencode_state.get("address"),
             "version": version,
+            # The user's choice the running sandbox started with ("": the
+            # default; None: not started), and the one the next start takes.
+            "choice": self.opencode_state.get("opencode_choice") if running else None,
+            "next_choice": next_choice,
+            "next_note": next_note,
         }
         reply["signin_required"] = self.assistant.require_signin
         profiles, note = read_profiles(self.assistant.site_cwd)

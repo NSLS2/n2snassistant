@@ -325,19 +325,21 @@ Artwork courtesy of Brookhaven National Laboratory.
 
 OpenCode's web UI shows a touch composer bar (`+ / @ !` and **Send**, with
 Enter adding a new line) when the browser reports a device with only touch:
-the media query `(hover: none) and (pointer: coarse)`. A laptop that was used
-as a tablet can go on reporting that with its keyboard and touchpad attached
-again, so the bar appears on a laptop.
+the media query `(hover: none) and (pointer: coarse)` up to OpenCode 2.5, and
+`(hover: none)` and `(pointer: coarse)`, asked one at a time, from 2.6. A
+laptop that was used as a tablet can go on reporting that with its keyboard
+and touchpad attached again, so the bar appears on a laptop.
 
 On every page load of the web UI the router adds
 `<script src="/_assistant/touch-fix.js"></script>` before OpenCode's first
 script, and serves that script itself (no sign-in, `TOUCH_FIX` in
-`router/handlers.py`). It changes the answer to that one query, as chosen for
-this browser on the Server page (**Touch bar**: Hide, Show or Automatic):
+`router/handlers.py`). It changes the answer to those queries
+(`TOUCH_QUERIES`), as chosen for this browser on the Server page (**Touch
+bar**: Hide, Show or Automatic):
 
-- **Hide**: the query never matches, so no bar and Enter sends.
+- **Hide**: they never match, so no bar and Enter sends.
 - **Show**: OpenCode's own answer.
-- **Automatic** (nothing chosen): the query also needs no device that both
+- **Automatic** (nothing chosen): each also needs no device that both
   points finely and hovers (a mouse or a touchpad), so the bar is gone while
   one is attached. A browser that cannot read the narrower query keeps the
   original.
@@ -349,15 +351,16 @@ nothing a page can ask tells a laptop from a tablet. The buttons link to the
 user's own web UI with `?assistant-touch-bar=hide` (or `show`, `auto`); the
 script keeps the choice in that host's `localStorage`, which an app installed
 from the same browser shares, and takes the parameter out of the address
-before OpenCode reads it. Every other query is passed through. OpenCode asks
+before OpenCode reads it. Every other query is passed through. OpenCode 2.5 asks
 the same query for dialogs (they then do not stop the page from scrolling),
 which follows the same choice.
 
 Only a `200` HTML page that comes uncompressed (the router asks for it so) and
 is at most 1 MiB is changed; anything else is relayed as it is. The script was
-checked against the web UI build of December 2026 (`index-mjZ1NlsZ.js`). Check
-it again with every new OpenCode version: if the query changes, the script
-stops working without a sign (`TOUCH_QUERY`, and the test that pins it).
+checked against the web UI of OpenCode 2.5 (`index-mjZ1NlsZ.js`) and 2.6.6
+(`initialPointer` in its `opencode-web` snippet). Check it again with every new
+OpenCode version: if the queries change, the script stops working without a
+sign (`TOUCH_QUERIES`, and the test that pins them).
 
 ## Pages and the landing page
 
@@ -507,6 +510,7 @@ landing page needs the choices. Unknown keys are ignored.
 ```json
 {
   "default": "myprofile1",
+  "opencode": "2.6.0",
   "profiles": {
     "myprofile1": {"dir": "~/myproject1"},
     "myprofile2": {
@@ -588,6 +592,31 @@ finds no such profile and exits, and the page waits until
 new server reads the file again, and starts in the site's default directory
 when there is no file or no usable profile. A server started with no settings
 file never passes `--bwprofile`.
+
+### The OpenCode version
+
+`"opencode"` (top level, for every profile) names another OpenCode build that
+the site offers: a directory under the extension's `opencode_versions_dir`
+(see Configuration). Unlike the profile, it is read each time the sandbox
+starts, so a change applies at the next start (a profile switch, or Stop and
+Start on the Server page) without restarting the Jupyter server. The server
+then passes `--opencode2-dir <opencode_versions_dir>/<version>` to the launcher
+(n2snscripts), which runs that directory's
+`node_modules/@opencode/cli/bin/opencode.exe` and makes its own checks of the
+directory; a launcher without the option refuses to start.
+
+The value must be a version name (letters, digits, `.`, `_` and `-`, starting
+with a letter or digit: no `/` and no `..`) whose directory holds that
+executable. Anything else, or the key while `opencode_versions_dir` is empty,
+starts the launcher's default build; the reason is logged and shown on the
+Server page. Without the key nothing is passed.
+
+The Server page's **OpenCode choice** row shows the version the running sandbox
+started with ("site default" without one), the one the next start takes when
+the file has changed since, and why the file's choice is refused; its
+**OpenCode** row is still the version the running OpenCode reports. A newer
+OpenCode upgrades the session database, so going back to an older version can
+fail (the launcher's database guard keeps backups).
 
 ## Connections: GitHub, Slack and Microsoft 365 (optional)
 
@@ -725,6 +754,12 @@ package and configured in `jupyter_server_config.py`; see the docstring of
 with the API scopes pre-authorised, a per-job private directory for the token
 files (a Slurm prolog, for example), and a launcher that understands
 `--serve-headless`.
+
+To let users pick an OpenCode version (see The OpenCode version), set
+`opencode_versions_dir` to the directory of the builds the site offers, one
+directory per version (for example `/opt/example/opencode2/2.6.0`), each an
+npm project with `@opencode/cli`. Empty, the default, turns the setting off.
+The launcher must know `--opencode2-dir` and accept the same directory.
 
 Learned from the first deployment, for the single-user server's environment:
 

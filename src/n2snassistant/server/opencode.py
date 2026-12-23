@@ -12,6 +12,7 @@ The launcher is started once per Jupyter server, on first request, with:
     BWOPENCODE2_SERVE_PORTS=<port>-<port>    one port, chosen here
     N2SN_CREDS_DIR=<creds_dir>               where the token holder writes
     bwopencode2 --serve-headless --serve-port <port> --n2c-token all [--bwprofile NAME]
+        [--opencode2-dir <opencode_versions_dir>/<version>]
 
 `--serve-headless` is the quiet variant of `--serve` (n2snscripts): no links or
 password printed, a data directory of its own so the web server never shares a
@@ -36,6 +37,7 @@ from tornado import web
 from ..publish import publish_address
 from ..urls import response_header, without_token, without_token_url
 from .holder_client import HolderError
+from .settings import opencode_version
 
 # OpenCode's server-sent event streams. jupyter-server-proxy streams a reply
 # only when the request's Accept is exactly "text/event-stream" and otherwise
@@ -113,6 +115,7 @@ async def stop_in(state: dict) -> None:
     async with state.setdefault("proc_lock", asyncio.Lock()):
         state.pop("may_start", None)
         state.pop("opencode_version", None)
+        state.pop("opencode_choice", None)
         proc = state.pop("proc", None)
         if proc is not None and hasattr(proc, "kill"):
             await proc.kill()
@@ -125,6 +128,7 @@ async def restart_in(state: dict, config, profile) -> None:
         config.opencode_cwd, config.opencode_profile = profile.path, profile.name
         state.pop("may_start", None)
         state.pop("opencode_version", None)
+        state.pop("opencode_choice", None)
         proc = state.pop("proc", None)
         if proc is not None and hasattr(proc, "kill"):
             await proc.kill()
@@ -179,6 +183,11 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
         # launcher reads the profile itself, changes to its directory (the
         # same one) and mounts its extra paths.
         profile = self.assistant.opencode_profile
+        # Read at every start, so a change applies without restarting the server.
+        version, note = opencode_version(self.assistant.opencode_versions_dir)
+        if note:
+            self.log.warning("n2snassistant: %s; starting the default OpenCode", note)
+        self.state["opencode_choice"] = version
         # -I: Python looks for the module only in the installed packages, not
         # in the working directory or PYTHON* variables, before launch removes
         # the Hub credentials (the holder is started the same way).
@@ -195,6 +204,11 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
             "--n2c-token",
             "all",
             *(["--bwprofile", profile] if profile else []),
+            *(
+                ["--opencode2-dir", os.path.join(self.assistant.opencode_versions_dir, version)]
+                if version
+                else []
+            ),
         ]
 
     def get_env(self):

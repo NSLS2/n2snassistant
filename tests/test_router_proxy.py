@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import re
 import time
 import urllib.parse
@@ -19,7 +20,7 @@ from n2snassistant.router.connection_handlers import Callback
 from n2snassistant.router.handlers import (
     TOUCH_FIX,
     TOUCH_FIX_TAG,
-    TOUCH_QUERY,
+    TOUCH_QUERIES,
     Base,
     Enter,
     EntraCallback,
@@ -1453,12 +1454,18 @@ def test_the_script_goes_before_the_first_script_else_the_end_of_head(page, expe
     assert proxy.with_script(page, b"T") == expected
 
 
-def test_the_script_narrows_the_query_opencode_uses():
-    # The web UI build checked (index-mjZ1NlsZ.js, December 2026) asks exactly
-    # this for its touch composer bar and dialogs. A new build must be checked
-    # again: if the query changes, the script stops working without a sign.
-    assert TOUCH_QUERY == "(hover: none) and (pointer: coarse)"
-    assert f'const TOUCH = "{TOUCH_QUERY}";' in TOUCH_FIX
+def test_the_script_narrows_the_queries_opencode_uses():
+    # The web UI builds checked ask exactly these for the touch composer bar
+    # and dialogs: index-mjZ1NlsZ.js (2.5, December 2026) the first, 2.6.6
+    # (initialPointer in the opencode-web snippet) the other two. A new build
+    # must be checked again: if they change, the script stops working without
+    # a sign.
+    assert TOUCH_QUERIES == (
+        "(hover: none) and (pointer: coarse)",
+        "(hover: none)",
+        "(pointer: coarse)",
+    )
+    assert f"const QUERIES = {json.dumps(list(TOUCH_QUERIES))};" in TOUCH_FIX
     assert "(not ((any-pointer: fine) and (any-hover: hover)))" in TOUCH_FIX
     # The choice from the Server page's links, kept per browser.
     assert 'url.searchParams.get("assistant-touch-bar")' in TOUCH_FIX

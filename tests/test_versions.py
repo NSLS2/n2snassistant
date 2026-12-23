@@ -38,6 +38,7 @@ def status_of(tmp_path, monkeypatch, state):
         opencode_cwd=str(tmp_path),
         site_cwd=str(tmp_path),
         cwd_note="",
+        opencode_versions_dir="",
     )
     handler.finish = out.append
     return handler, out
@@ -58,3 +59,33 @@ async def test_a_launcher_restarted_without_the_check_has_no_known_version(tmp_p
     handler, out = status_of(tmp_path, monkeypatch, state)
     await StatusHandler.get.__wrapped__(handler)
     assert json.loads(out[0])["opencode"]["version"] is None
+
+
+async def test_the_status_names_the_opencode_choice_in_use_and_for_the_next_start(
+    tmp_path, monkeypatch
+):
+    state = {"proc": SimpleNamespace(pid=42), "opencode_choice": "2.6.0"}
+    handler, out = status_of(tmp_path, monkeypatch, state)
+    (tmp_path / ".config").mkdir()
+    (tmp_path / ".config" / "n2snassistant.json").write_text('{"opencode": "2.7.0"}')
+    await StatusHandler.get.__wrapped__(handler)
+    reply = json.loads(out[0])["opencode"]
+    assert reply["choice"] == "2.6.0"
+    assert reply["next_choice"] == ""
+    assert reply["next_note"] == "this server offers no other OpenCode versions"
+
+
+async def test_no_choice_is_in_use_without_a_sandbox(tmp_path, monkeypatch):
+    handler, out = status_of(tmp_path, monkeypatch, {"opencode_choice": "2.6.0"})
+    await StatusHandler.get.__wrapped__(handler)
+    reply = json.loads(out[0])["opencode"]
+    assert reply["choice"] is None and reply["next_choice"] == "" and reply["next_note"] == ""
+
+
+async def test_no_choice_is_in_use_once_the_launcher_has_exited(tmp_path, monkeypatch):
+    # The handle stays in the state until the next request to OpenCode.
+    state = {"proc": SimpleNamespace(pid=42, running=False), "opencode_choice": "2.6.0"}
+    handler, out = status_of(tmp_path, monkeypatch, state)
+    await StatusHandler.get.__wrapped__(handler)
+    reply = json.loads(out[0])["opencode"]
+    assert reply["running"] is False and reply["choice"] is None
