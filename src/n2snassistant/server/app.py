@@ -249,6 +249,10 @@ class AssistantServerExtension(ExtensionApp):
                 "user_domains are required when client_id is set"
             )
         self.creds_dir = self._expand(self.creds_dir) if self.creds_dir else ""
+        # Absolute: the launch module changes directory before the launcher
+        # reads --opencode2-dir.
+        if self.opencode_versions_dir:
+            self.opencode_versions_dir = os.path.abspath(self._expand(self.opencode_versions_dir))
         # Not resolved below the home: the launch module refuses to start in
         # it while it is reached through a symlink (one could have been put
         # there by an earlier sandbox that can write its parent).

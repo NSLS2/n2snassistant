@@ -80,3 +80,12 @@ async def test_no_choice_is_in_use_without_a_sandbox(tmp_path, monkeypatch):
     await StatusHandler.get.__wrapped__(handler)
     reply = json.loads(out[0])["opencode"]
     assert reply["choice"] is None and reply["next_choice"] == "" and reply["next_note"] == ""
+
+
+async def test_no_choice_is_in_use_once_the_launcher_has_exited(tmp_path, monkeypatch):
+    # The handle stays in the state until the next request to OpenCode.
+    state = {"proc": SimpleNamespace(pid=42, running=False), "opencode_choice": "2.6.0"}
+    handler, out = status_of(tmp_path, monkeypatch, state)
+    await StatusHandler.get.__wrapped__(handler)
+    reply = json.loads(out[0])["opencode"]
+    assert reply["running"] is False and reply["choice"] is None

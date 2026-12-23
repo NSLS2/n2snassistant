@@ -121,14 +121,15 @@ class StatusHandler(_AssistantAPI):
         if pid is None or getattr(proc, "pid", None) != pid:
             version = None
         next_choice, next_note = opencode_version(self.assistant.opencode_versions_dir)
+        running = proc is not None and getattr(proc, "running", True)
         reply["opencode"] = {
-            "running": proc is not None and getattr(proc, "running", True),
+            "running": running,
             "port": self.opencode_state.get("port"),
             "address": self.opencode_state.get("address"),
             "version": version,
             # The user's choice the running sandbox started with ("": the
             # default; None: not started), and the one the next start takes.
-            "choice": self.opencode_state.get("opencode_choice") if proc is not None else None,
+            "choice": self.opencode_state.get("opencode_choice") if running else None,
             "next_choice": next_choice,
             "next_note": next_note,
         }
