@@ -308,15 +308,15 @@ def choice_row(html):
         ({"choice": None, "next_choice": "2.6.0", "next_note": ""}, "2.6.0"),
         (
             {"choice": "2.6.0", "next_choice": "", "next_note": ""},
-            "2.6.0<small>From the next start: site default</small>",
+            "2.6.0<br><small>From the next start: site default</small>",
         ),
         (
             {"choice": "", "next_choice": "", "next_note": "OpenCode 9 is not offered"},
-            "site default<small>OpenCode 9 is not offered</small>",
+            "site default<br><small>OpenCode 9 is not offered</small>",
         ),
         (
             {"choice": None, "next_choice": "<b>", "next_note": "<i>"},
-            "&lt;b&gt;<small>&lt;i&gt;</small>",
+            "&lt;b&gt;<br><small>&lt;i&gt;</small>",
         ),
     ],
 )

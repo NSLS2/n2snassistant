@@ -389,9 +389,11 @@ def choice_text(opencode: dict) -> str:
     started, coming = opencode.get("choice"), opencode.get("next_choice") or ""
     text = xhtml_escape(str((started if started is not None else coming) or "site default"))
     if started is not None and started != coming:
-        text += f"<small>From the next start: {xhtml_escape(str(coming or 'site default'))}</small>"
+        text += (
+            f"<br><small>From the next start: {xhtml_escape(str(coming or 'site default'))}</small>"
+        )
     if opencode.get("next_note"):
-        text += f"<small>{xhtml_escape(str(opencode['next_note']))}</small>"
+        text += f"<br><small>{xhtml_escape(str(opencode['next_note']))}</small>"
     return text
 
 
