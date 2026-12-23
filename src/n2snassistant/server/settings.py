@@ -4,6 +4,7 @@ extension, outside the sandbox). Unknown keys are ignored, so a later version
 can add settings.
 
     {"default": "myprofile1",
+     "opencode": "2.6.0",
      "profiles": {"myprofile1": {"dir": "~/myproject1"},
                   "myprofile2": {"dir": "~/myproject2",
                                  "ro": ["~/myreadonlydir"],
@@ -30,18 +31,25 @@ still usable, else in the first usable one. `default` names the profile
 listed first; the others keep the file's order. Without a usable profile the
 site's default directory is used, with no profile. The landing page always
 offers that as the choice `default` (so no profile may be called `default`),
-and choosing it is remembered too."""
+and choosing it is remembered too.
+
+`opencode` names one of the OpenCode builds the site offers (a directory of
+the extension's `opencode_versions_dir`); it is read each time the sandbox
+starts. Without it, or when it is refused, the launcher's own build runs."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 SETTINGS_FILE = "~/.config/n2snassistant.json"
 # The choice of no profile: the site's default directory, no extra mounts or ports.
 DEFAULT = "default"
+VERSION_NAME = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]*")
+OPENCODE_EXE = "node_modules/@opencode/cli/bin/opencode.exe"
 
 
 def state_file() -> Path:
@@ -177,6 +185,27 @@ def read_profiles(site_cwd: str, settings_file: str = SETTINGS_FILE) -> tuple[li
             return [], "dirs is not a list"
         entries = {os.path.basename(str(d).rstrip("/")) or str(d): {"dir": d} for d in dirs}
     return [_check(name, entry, site_cwd) for name, entry in entries.items()], ""
+
+
+def opencode_version(versions_dir: str, settings_file: str = SETTINGS_FILE) -> tuple[str, str]:
+    """(the OpenCode version the user chose, "" for the launcher's own; why a
+    choice was refused, "" when there is none). A broken file is reported by
+    read_profiles."""
+    try:
+        data = json.loads(Path(os.path.expanduser(settings_file)).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "", ""
+    if not isinstance(data, dict) or "opencode" not in data:
+        return "", ""
+    name = data["opencode"]
+    if not versions_dir:
+        return "", "this server offers no other OpenCode versions"
+    if not isinstance(name, str) or not VERSION_NAME.fullmatch(name):
+        return "", "opencode is not a version name"
+    exe = Path(versions_dir, name, OPENCODE_EXE)
+    if not (exe.is_file() and os.access(exe, os.X_OK)):
+        return "", f"OpenCode {name} is not offered on this server"
+    return name, ""
 
 
 def usable(profiles: list[Profile]) -> list[Profile]:

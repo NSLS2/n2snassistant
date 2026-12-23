@@ -293,3 +293,48 @@ async def test_the_server_page_links_to_the_touch_bar_choice_on_the_users_own_we
     ui = f"https://{ui_label(b'fake-cookie-secret', 'jdoe')}.ui.example.org"
     for value in ("hide", "show", "auto"):
         assert f'href="{ui}/?assistant-touch-bar={value}"' in shown["body"]
+
+
+def choice_row(html):
+    start = html.index("<th>OpenCode choice</th><td>") + len("<th>OpenCode choice</th><td>")
+    return html[start : html.index("</td>", start)]
+
+
+@pytest.mark.parametrize(
+    ("opencode", "row"),
+    [
+        ({"choice": "", "next_choice": "", "next_note": ""}, "site default"),
+        ({"choice": "2.6.0", "next_choice": "2.6.0", "next_note": ""}, "2.6.0"),
+        ({"choice": None, "next_choice": "2.6.0", "next_note": ""}, "2.6.0"),
+        (
+            {"choice": "2.6.0", "next_choice": "", "next_note": ""},
+            "2.6.0<small>From the next start: site default</small>",
+        ),
+        (
+            {"choice": "", "next_choice": "", "next_note": "OpenCode 9 is not offered"},
+            "site default<small>OpenCode 9 is not offered</small>",
+        ),
+        (
+            {"choice": None, "next_choice": "<b>", "next_note": "<i>"},
+            "&lt;b&gt;<small>&lt;i&gt;</small>",
+        ),
+    ],
+)
+def test_the_server_page_shows_the_opencode_choice_and_why_it_was_refused(opencode, row):
+    html = server_page("running", SERVER, NOW, opencode=opencode)
+    assert choice_row(html) == row
+    assert "~/.config/n2snassistant.json" in html
+
+
+@pytest.mark.parametrize("opencode", [None, {"version": "2.5.1"}])
+def test_a_server_that_reports_no_choice_shows_no_row_and_no_help(opencode):
+    html = server_page("running", SERVER, NOW, opencode=opencode)
+    assert "OpenCode choice" not in html
+
+
+async def test_the_server_page_passes_the_servers_opencode_choice_on():
+    handler, shown = versions_page(
+        {"opencode": {"version": "2.6.0", "choice": "2.6.0", "next_choice": "2.6.0"}}
+    )
+    await ServerPage.get.__wrapped__(handler)
+    assert choice_row(shown["body"]) == "2.6.0"

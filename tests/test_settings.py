@@ -1,10 +1,12 @@
 import json
 import os
+from pathlib import Path
 
 import pytest
 
 from n2snassistant.server import settings
 from n2snassistant.server.settings import (
+    opencode_version,
     read_profiles,
     remember,
     remembered,
@@ -225,3 +227,61 @@ def test_a_dir_with_dot_dot_is_refused(home):
     assert read_profiles(SITE)[0][0].refused == (
         "~/Projects/real/../real has a .. in it; give the directory's real path"
     )
+
+
+@pytest.fixture
+def builds(tmp_path_factory):
+    """A made-up directory of OpenCode builds with one, 2.6.0."""
+    root = tmp_path_factory.mktemp("opencode2")
+    exe = root / "2.6.0" / settings.OPENCODE_EXE
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    return str(root)
+
+
+def test_no_opencode_key_or_no_file_means_the_default_build(home, builds):
+    assert opencode_version(builds) == ("", "")
+    write(home, {"profiles": {}})
+    assert opencode_version(builds) == ("", "")
+
+
+def test_an_offered_version_is_chosen(home, builds):
+    write(home, {"opencode": "2.6.0"})
+    assert opencode_version(builds) == ("2.6.0", "")
+
+
+@pytest.mark.parametrize(
+    ("value", "note"),
+    [
+        ("2.7.0", "OpenCode 2.7.0 is not offered on this server"),
+        ("../x", "opencode is not a version name"),
+        ("a/b", "opencode is not a version name"),
+        ("..", "opencode is not a version name"),
+        (".hidden", "opencode is not a version name"),
+        ("", "opencode is not a version name"),
+        (2.6, "opencode is not a version name"),
+        (None, "opencode is not a version name"),
+    ],
+)
+def test_a_bad_version_starts_the_default_build_and_says_why(home, builds, value, note):
+    write(home, {"opencode": value})
+    assert opencode_version(builds) == ("", note)
+
+
+def test_a_version_without_an_executable_is_not_offered(home, builds):
+    (Path(builds) / "2.6.0" / settings.OPENCODE_EXE).chmod(0o644)
+    (Path(builds) / "2.5.0").mkdir()
+    for name in ("2.6.0", "2.5.0"):
+        write(home, {"opencode": name})
+        assert opencode_version(builds) == ("", f"OpenCode {name} is not offered on this server")
+
+
+def test_no_versions_offered_when_the_directory_is_not_set(home):
+    write(home, {"opencode": "2.6.0"})
+    assert opencode_version("") == ("", "this server offers no other OpenCode versions")
+
+
+def test_a_broken_file_is_reported_by_the_profiles_not_the_version(home, builds):
+    write(home, "{")
+    assert opencode_version(builds) == ("", "")

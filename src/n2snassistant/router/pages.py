@@ -298,6 +298,8 @@ Without <code>dir</code> the profile starts in the site's default directory.</li
 must exist. List only what the assistant needs, never a whole data area.</li>
 <li><code>default</code>: the profile listed first. A profile may not be called
 <code>default</code>: that name is kept for the site's default directory.</li>
+<li><code>opencode</code> (beside <code>profiles</code>, not inside one): another OpenCode
+version that the site offers, for every profile. The Server page shows the choice.</li>
 </ul>
 <p>To check the file after saving it, run:</p>
 <div class="codebox"><pre class="copy">python3 -m json.tool ~/.config/n2snassistant.json \
@@ -379,11 +381,40 @@ def action(name: str, label: str, kind: str = "", confirm: str = "") -> str:
     )
 
 
+def choice_text(opencode: dict) -> str:
+    """The OpenCode version the user chose in their settings file (a server
+    from 0.2.5 on reports it): the one the running sandbox started with, the
+    one the next start takes when the file has changed since, and why the
+    file's choice is refused."""
+    started, coming = opencode.get("choice"), opencode.get("next_choice") or ""
+    text = xhtml_escape(str((started if started is not None else coming) or "site default"))
+    if started is not None and started != coming:
+        text += f"<small>From the next start: {xhtml_escape(str(coming or 'site default'))}</small>"
+    if opencode.get("next_note"):
+        text += f"<small>{xhtml_escape(str(opencode['next_note']))}</small>"
+    return text
+
+
+CHOICE_HELP = (
+    "<li><strong>OpenCode choice</strong> is the OpenCode version you run. To run another "
+    'version that this site offers, add <code>"opencode": "VERSION"</code> to '
+    "<code>~/.config/n2snassistant.json</code>. It applies the next time OpenCode starts: "
+    "after a profile switch, or after Stop and Start here. A newer version updates "
+    "OpenCode's session database, so going back to an older one may not work.</li>"
+)
+
+
 def server_page(
-    state: str, server: dict, now: datetime | None = None, versions=(), touch_bar: str = ""
+    state: str,
+    server: dict,
+    now: datetime | None = None,
+    versions=(),
+    touch_bar: str = "",
+    opencode: dict | None = None,
 ) -> str:
     """The user's assistant server: its state and Start, Stop and Delete, the
-    `versions` (name, version or None) that are known, and links that set the
+    `versions` (name, version or None) that are known, the user's choice of
+    OpenCode version (`opencode`, the server's status), and links that set the
     touch bar for this browser (`touch_bar` + hide, show or auto)."""
     now = now or datetime.now(UTC)
     delete = action(
@@ -411,6 +442,9 @@ def server_page(
     rows += [
         (name, xhtml_escape(v) if isinstance(v, str) and v else "unknown") for name, v in versions
     ]
+    chosen = isinstance(opencode, dict) and "next_choice" in opencode
+    if chosen:
+        rows.append(("OpenCode choice", choice_text(opencode)))
     table = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
     starting = STARTING_BODY if state == "pending:spawn" else ""
     return (
@@ -422,7 +456,9 @@ def server_page(
         "anything OpenCode was running stops. To restart it, press Stop, then "
         "<strong>Open the assistant</strong>.</li>"
         "<li><strong>Delete</strong> stops it and also removes JupyterHub's record of it, "
-        "so the next Start is a new server.</li></ul>"
+        "so the next Start is a new server.</li>"
+        + (CHOICE_HELP if chosen else "")
+        + "</ul>"
         + (touch_bar_choice(touch_bar) if touch_bar else "")
     )
 

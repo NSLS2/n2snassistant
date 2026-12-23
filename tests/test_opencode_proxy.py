@@ -10,7 +10,7 @@ from aiohttp import web
 from tornado.httputil import HTTPHeaders
 from tornado.web import HTTPError
 
-from n2snassistant.server import launch, opencode
+from n2snassistant.server import launch, opencode, settings
 from n2snassistant.server.holder import proxy_shown
 from n2snassistant.server.opencode import OpenCodeProxyHandler, backend_origin, listener_uids
 
@@ -388,16 +388,63 @@ async def test_no_start_without_the_check_since_the_last_stop():
     assert e.value.status_code == 503
 
 
-def test_the_launcher_starts_python_isolated():
-    # Python finds the module before launch removes the Hub credentials: only
-    # in the installed packages, not in the working directory.
+def cmd_handler(versions_dir=""):
     handler = object.__new__(OpenCodeProxyHandler)
     handler.state = {"may_start": True, "port": 4000}
     handler.assistant = SimpleNamespace(
-        opencode_profile=None, opencode_cwd="/p", launcher=["bwopencode2"]
+        opencode_profile=None,
+        opencode_cwd="/p",
+        launcher=["bwopencode2"],
+        opencode_versions_dir=versions_dir,
     )
-    cmd = OpenCodeProxyHandler.get_cmd(handler)
+    return handler
+
+
+def test_the_launcher_starts_python_isolated(tmp_path, monkeypatch):
+    # Python finds the module before launch removes the Hub credentials: only
+    # in the installed packages, not in the working directory.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cmd = OpenCodeProxyHandler.get_cmd(cmd_handler())
     assert cmd[1:4] == ["-I", "-m", "n2snassistant.server.launch"]
+
+
+def test_the_chosen_opencode_version_is_read_at_every_start(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    builds = tmp_path / "opt" / "opencode2"
+    exe = builds / "2.6.0" / settings.OPENCODE_EXE
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    (tmp_path / ".config").mkdir()
+    file = tmp_path / ".config" / "n2snassistant.json"
+    handler = cmd_handler(str(builds))
+
+    cmd = OpenCodeProxyHandler.get_cmd(handler)
+    assert "--opencode2-dir" not in cmd and handler.state["opencode_choice"] == ""
+
+    file.write_text('{"opencode": "2.6.0"}')
+    cmd = OpenCodeProxyHandler.get_cmd(handler)
+    assert cmd[-2:] == ["--opencode2-dir", str(builds / "2.6.0")]
+    assert handler.state["opencode_choice"] == "2.6.0"
+
+    file.write_text('{"opencode": "../2.6.0"}')
+    cmd = OpenCodeProxyHandler.get_cmd(handler)
+    assert "--opencode2-dir" not in cmd and handler.state["opencode_choice"] == ""
+    assert "opencode is not a version name" in caplog.text
+
+
+def test_no_version_is_passed_when_the_site_offers_none(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".config").mkdir()
+    (tmp_path / ".config" / "n2snassistant.json").write_text('{"opencode": "2.6.0"}')
+    handler = cmd_handler()
+    assert "--opencode2-dir" not in OpenCodeProxyHandler.get_cmd(handler)
+
+
+async def test_a_stopped_sandbox_forgets_its_opencode_choice():
+    state = {"opencode_choice": "2.6.0"}
+    await opencode.stop_in(state)
+    assert "opencode_choice" not in state
 
 
 async def test_a_dead_handle_is_killed_before_it_is_dropped(monkeypatch):

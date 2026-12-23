@@ -507,6 +507,7 @@ landing page needs the choices. Unknown keys are ignored.
 ```json
 {
   "default": "myprofile1",
+  "opencode": "2.6.0",
   "profiles": {
     "myprofile1": {"dir": "~/myproject1"},
     "myprofile2": {
@@ -588,6 +589,31 @@ finds no such profile and exits, and the page waits until
 new server reads the file again, and starts in the site's default directory
 when there is no file or no usable profile. A server started with no settings
 file never passes `--bwprofile`.
+
+### The OpenCode version
+
+`"opencode"` (top level, for every profile) names another OpenCode build that
+the site offers: a directory under the extension's `opencode_versions_dir`
+(see Configuration). Unlike the profile, it is read each time the sandbox
+starts, so a change applies at the next start (a profile switch, or Stop and
+Start on the Server page) without restarting the Jupyter server. The server
+then passes `--opencode2-dir <opencode_versions_dir>/<version>` to the launcher
+(n2snscripts), which runs that directory's
+`node_modules/@opencode/cli/bin/opencode.exe` and makes its own checks of the
+directory; a launcher without the option refuses to start.
+
+The value must be a version name (letters, digits, `.`, `_` and `-`, starting
+with a letter or digit: no `/` and no `..`) whose directory holds that
+executable. Anything else, or the key while `opencode_versions_dir` is empty,
+starts the launcher's default build; the reason is logged and shown on the
+Server page. Without the key nothing is passed.
+
+The Server page's **OpenCode choice** row shows the version the running sandbox
+started with ("site default" without one), the one the next start takes when
+the file has changed since, and why the file's choice is refused; its
+**OpenCode** row is still the version the running OpenCode reports. A newer
+OpenCode upgrades the session database, so going back to an older version can
+fail (the launcher's database guard keeps backups).
 
 ## Connections: GitHub, Slack and Microsoft 365 (optional)
 
@@ -725,6 +751,12 @@ package and configured in `jupyter_server_config.py`; see the docstring of
 with the API scopes pre-authorised, a per-job private directory for the token
 files (a Slurm prolog, for example), and a launcher that understands
 `--serve-headless`.
+
+To let users pick an OpenCode version (see The OpenCode version), set
+`opencode_versions_dir` to the directory of the builds the site offers, one
+directory per version (for example `/opt/example/opencode2/2.6.0`), each an
+npm project with `@opencode/cli`. Empty, the default, turns the setting off.
+The launcher must know `--opencode2-dir` and accept the same directory.
 
 Learned from the first deployment, for the single-user server's environment:
 

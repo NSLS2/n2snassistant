@@ -807,6 +807,7 @@ class ServerPage(Base):
                 state,
                 self.hub.server_model(model),
                 versions=versions,
+                opencode=opencode if isinstance(opencode, dict) else None,
                 touch_bar=f"{user_ui_url(self.settings, self.user_name)}/?{TOUCH_PARAM}=",
             ),
             refresh=state.startswith("pending"),
