@@ -325,19 +325,21 @@ Artwork courtesy of Brookhaven National Laboratory.
 
 OpenCode's web UI shows a touch composer bar (`+ / @ !` and **Send**, with
 Enter adding a new line) when the browser reports a device with only touch:
-the media query `(hover: none) and (pointer: coarse)`. A laptop that was used
-as a tablet can go on reporting that with its keyboard and touchpad attached
-again, so the bar appears on a laptop.
+the media query `(hover: none) and (pointer: coarse)` up to OpenCode 2.5, and
+`(hover: none)` and `(pointer: coarse)`, asked one at a time, from 2.6. A
+laptop that was used as a tablet can go on reporting that with its keyboard
+and touchpad attached again, so the bar appears on a laptop.
 
 On every page load of the web UI the router adds
 `<script src="/_assistant/touch-fix.js"></script>` before OpenCode's first
 script, and serves that script itself (no sign-in, `TOUCH_FIX` in
-`router/handlers.py`). It changes the answer to that one query, as chosen for
-this browser on the Server page (**Touch bar**: Hide, Show or Automatic):
+`router/handlers.py`). It changes the answer to those queries
+(`TOUCH_QUERIES`), as chosen for this browser on the Server page (**Touch
+bar**: Hide, Show or Automatic):
 
-- **Hide**: the query never matches, so no bar and Enter sends.
+- **Hide**: they never match, so no bar and Enter sends.
 - **Show**: OpenCode's own answer.
-- **Automatic** (nothing chosen): the query also needs no device that both
+- **Automatic** (nothing chosen): each also needs no device that both
   points finely and hovers (a mouse or a touchpad), so the bar is gone while
   one is attached. A browser that cannot read the narrower query keeps the
   original.
@@ -349,15 +351,16 @@ nothing a page can ask tells a laptop from a tablet. The buttons link to the
 user's own web UI with `?assistant-touch-bar=hide` (or `show`, `auto`); the
 script keeps the choice in that host's `localStorage`, which an app installed
 from the same browser shares, and takes the parameter out of the address
-before OpenCode reads it. Every other query is passed through. OpenCode asks
+before OpenCode reads it. Every other query is passed through. OpenCode 2.5 asks
 the same query for dialogs (they then do not stop the page from scrolling),
 which follows the same choice.
 
 Only a `200` HTML page that comes uncompressed (the router asks for it so) and
 is at most 1 MiB is changed; anything else is relayed as it is. The script was
-checked against the web UI build of December 2026 (`index-mjZ1NlsZ.js`). Check
-it again with every new OpenCode version: if the query changes, the script
-stops working without a sign (`TOUCH_QUERY`, and the test that pins it).
+checked against the web UI of OpenCode 2.5 (`index-mjZ1NlsZ.js`) and 2.6.6
+(`initialPointer` in its `opencode-web` snippet). Check it again with every new
+OpenCode version: if the queries change, the script stops working without a
+sign (`TOUCH_QUERIES`, and the test that pins them).
 
 ## Pages and the landing page
 

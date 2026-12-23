@@ -500,23 +500,25 @@ class ServiceWorker(PathOnlyLogs, web.RequestHandler):
 
 
 # OpenCode's web UI shows its touch composer bar (and keeps dialogs from
-# scrolling) when TOUCH_QUERY matches. A laptop's browser can go on reporting
-# that after the laptop was used as a tablet, with its keyboard and touchpad
-# back, and may then report no mouse or touchpad at all (Edge on a Surface).
-# So the user chooses per browser, with a link from the Server page that ends
-# in ?TOUCH_PARAM=hide, show or auto: the choice is kept in this host's
-# localStorage and taken out of the address before OpenCode reads it.
-#   hide: the query never matches; show: OpenCode's own answer;
-#   auto (none kept): it matches only while no device both points finely and
+# scrolling) when the browser reports a device with only touch. A laptop's
+# browser can go on reporting that after the laptop was used as a tablet, with
+# its keyboard and touchpad back, and may then report no mouse or touchpad at
+# all (Edge on a Surface). So the user chooses per browser, with a link from
+# the Server page that ends in ?TOUCH_PARAM=hide, show or auto: the choice is
+# kept in this host's localStorage and taken out of the address before OpenCode
+# reads it. The script changes the answer to each of TOUCH_QUERIES:
+#   hide: they never match; show: OpenCode's own answer;
+#   auto (none kept): they match only while no device both points finely and
 #   hovers (a mouse or touchpad; a pen alone does not count), and a browser
 #   that cannot read that query keeps the original.
-# Check the query against every new OpenCode web UI build: if it changes, this
-# stops working.
-TOUCH_QUERY = "(hover: none) and (pointer: coarse)"
+# The web UI up to 2.5 asks the first; 2.6 asks the other two, one at a time
+# (initialPointer in its opencode-web snippet). Check them against every new
+# OpenCode web UI build: if they change, this stops working.
+TOUCH_QUERIES = ("(hover: none) and (pointer: coarse)", "(hover: none)", "(pointer: coarse)")
 TOUCH_PARAM = "assistant-touch-bar"
 TOUCH_FIX = """\
 (() => {
-  const TOUCH = "%TOUCH%";
+  const QUERIES = %QUERIES%;
   const KEY = "assistant.touchBar";
   let setting = null;
   try { setting = localStorage.getItem(KEY); } catch (e) {}
@@ -536,13 +538,15 @@ TOUCH_FIX = """\
   }
   if (setting === "show") return;
   const match = window.matchMedia.bind(window);
-  const narrow = setting === "hide"
-    ? "not all"
-    : TOUCH + " and (not ((any-pointer: fine) and (any-hover: hover)))";
-  if (setting !== "hide" && match(narrow).media === "not all") return;
-  window.matchMedia = (query) => match(String(query).trim() === TOUCH ? narrow : query);
+  const desk = " and (not ((any-pointer: fine) and (any-hover: hover)))";
+  if (setting !== "hide" && match(QUERIES[0] + desk).media === "not all") return;
+  window.matchMedia = (query) => {
+    const q = String(query).trim();
+    if (!QUERIES.includes(q)) return match(query);
+    return match(setting === "hide" ? "not all" : q + desk);
+  };
 })();
-""".replace("%TOUCH%", TOUCH_QUERY).replace("%PARAM%", TOUCH_PARAM)
+""".replace("%QUERIES%", json.dumps(list(TOUCH_QUERIES))).replace("%PARAM%", TOUCH_PARAM)
 TOUCH_FIX_PATH = "/_assistant/touch-fix.js"
 TOUCH_FIX_TAG = f'<script src="{TOUCH_FIX_PATH}"></script>'.encode()
 
