@@ -265,7 +265,7 @@ async def test_the_server_page_shows_the_versions_of_the_assistant_the_server_an
     handler, shown = versions_page({"version": "0.9.9", "opencode": {"version": "2.5.1"}})
     await ServerPage.get.__wrapped__(handler)
     assert f"<th>Assistant</th><td>{__version__}</td>" in shown["body"]
-    assert "<th>Your server</th><td>0.9.9</td>" in shown["body"]
+    assert "<th>OpenCode server</th><td>0.9.9</td>" in shown["body"]
     assert "<th>OpenCode</th><td>2.5.1</td>" in shown["body"]
 
 
@@ -284,7 +284,7 @@ async def test_the_server_page_shows_the_versions_of_the_assistant_the_server_an
 async def test_a_version_that_is_not_known_is_shown_as_unknown(status):
     handler, shown = versions_page(status)
     await ServerPage.get.__wrapped__(handler)
-    assert "<th>Your server</th><td>unknown</td>" in shown["body"]
+    assert "<th>OpenCode server</th><td>unknown</td>" in shown["body"]
     assert "<th>OpenCode</th><td>unknown</td>" in shown["body"]
 
 

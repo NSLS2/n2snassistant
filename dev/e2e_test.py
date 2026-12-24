@@ -179,7 +179,7 @@ def main() -> int:
     )
     check(
         "a page load does not start the server: a Start button instead",
-        "Your assistant is stopped" in r.text
+        "OpenCode is stopped" in r.text
         and '<form class="starts" method="post" action="/_assistant/signin">' in r.text,
         r.text[:300],
     )
@@ -193,7 +193,7 @@ def main() -> int:
     )
     check("a cross-site Start is refused", r.status_code == 403, r.status_code)
     r = s.post(ROUTER + "/_assistant/signin", data={"next": ""}, headers=start)
-    check("starting page", "Starting your assistant" in r.text.split("<script>")[0], r.text[:300])
+    check("starting page", "Starting OpenCode" in r.text.split("<script>")[0], r.text[:300])
     check(
         "the starting page has the icon, the steps and the status line, and nothing moves",
         'class="starting-icon"' in r.text
@@ -642,7 +642,7 @@ def main() -> int:
     check(
         "... and the versions of the assistant, the user's server and OpenCode",
         f"<th>Assistant</th><td>{__version__}</td>" in r.text
-        and f"<th>Your server</th><td>{__version__}</td>" in r.text
+        and f"<th>OpenCode server</th><td>{__version__}</td>" in r.text
         and "<th>OpenCode</th><td>0.0.0-fake</td>" in r.text,
         r.text[-800:],
     )
@@ -679,13 +679,13 @@ def main() -> int:
         and "Stopped" in r.text
         and "Starting" not in r.text.split("<script>")[0]
         and '<form class="starts" method="post" action="/_assistant/signin">' in r.text
-        and "Starting your server; this takes a few seconds." in r.text,
+        and "Starting OpenCode; this takes a few seconds." in r.text,
         r.text[:300],
     )
     r = open_leg(s)
     check(
         "after a stop, a page load does not start the server",
-        r.status_code == 200 and "Your assistant is stopped" in r.text,
+        r.status_code == 200 and "OpenCode is stopped" in r.text,
         r.status_code,
     )
     r = s.post(

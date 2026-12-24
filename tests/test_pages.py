@@ -119,7 +119,7 @@ def test_a_server_from_before_profiles_shows_its_directory_and_no_switch():
             "choices": [{"path": "~/Projects", "refused": ""}, {"path": "~/x", "refused": ""}],
         }
     )
-    assert '<div class="project">~/Projects<small>Stop and start your server' in html
+    assert '<div class="project">~/Projects<small>Stop and start the OpenCode server' in html
     assert "<select" not in html
     assert "<details" not in html
 
@@ -303,13 +303,13 @@ def page_script(refresh):
 def test_every_page_has_the_start_form_script_and_the_waiting_page_both():
     assert START_FORM_SCRIPT in page_script(False) and STARTING_SCRIPT not in page_script(False)
     assert START_FORM_SCRIPT in page_script(True) and STARTING_SCRIPT in page_script(True)
-    for text in ("form.starts", "Starting your server; this takes a few seconds.", "aria-live"):
+    for text in ("form.starts", "Starting OpenCode; this takes a few seconds.", "aria-live"):
         assert text in START_FORM_SCRIPT
     assert "e.persisted" in START_FORM_SCRIPT and "b.disabled = false" in START_FORM_SCRIPT
 
 
 def test_the_form_script_also_says_when_a_server_is_stopping():
-    for text in ("form.stops", "Stopping your assistant", "Stopping your server; this takes"):
+    for text in ("form.stops", "Stopping OpenCode", "Stopping OpenCode; this takes"):
         assert text in START_FORM_SCRIPT
 
 

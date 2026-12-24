@@ -33,7 +33,7 @@ QUOTES = [
 # The Hub reports one state for the whole start (queued at Slurm and starting
 # up alike), then "running": a step for each.
 STEPS = [
-    ("start", "Starting your server on the cluster"),
+    ("start", "Starting the OpenCode server on the cluster"),
     ("open", "Opening the assistant"),
 ]
 NOW = ' class="now" aria-current="step"'
@@ -42,8 +42,8 @@ STARTING_BODY = (
     '<img class="starting-icon" src="/icons/prod/web-app-manifest-192x192.png" alt="" '
     'width="64" height="64">'
     '<p class="status" role="status" aria-live="polite">'
-    "<strong>Your assistant is starting on the cluster.</strong><br>"
-    '<span id="msg">This usually takes a minute or two; this page continues on its own.</span>'
+    "<strong>OpenCode is starting on the cluster.</strong><br>"
+    '<span id="msg">This usually takes under 30 seconds.</span>'
     "</p>"
     '<ol class="steps">'
     + "".join(
@@ -141,11 +141,11 @@ START_FORM_SCRIPT = """
     if (b) {
       b.setAttribute('data-label', b.textContent);
       b.disabled = true;
-      b.textContent = stops ? 'Stopping your assistant\u2026' : 'Starting your assistant\u2026';
+      b.textContent = stops ? 'Stopping OpenCode\u2026' : 'Starting OpenCode\u2026';
     }
     note.textContent = stops
-      ? 'Stopping your server; this takes a few seconds.'
-      : 'Starting your server; this takes a few seconds.';
+      ? 'Stopping OpenCode; this takes a few seconds.'
+      : 'Starting OpenCode; this takes a few seconds.';
   });
   // Back from the next page shows this one from the cache: the button again.
   window.addEventListener('pageshow', function (e) {
@@ -240,7 +240,8 @@ def project_row(project: dict) -> str:
         # A server started before profiles (0.0.20 and older) reports directories.
         return (
             f'<div class="project">{xhtml_escape(project["path"])}'
-            "<small>Stop and start your server on the Server page to use profiles.</small></div>"
+            "<small>Stop and start the OpenCode server on the Server page to use "
+            "profiles.</small></div>"
         )
     path = project["path"]
     choices = project.get("choices") or []
@@ -283,6 +284,7 @@ read or write. List yours in <code>~/.config/n2snassistant.json</code>
 other console access to your home):</p>
 <div class="codebox"><pre class="copy">{
   "default": "myproject1",
+  "opencode": "latest",
   "profiles": {
     "myproject1": {"dir": "~/myproject1"},
     "myproject2": {
@@ -301,8 +303,11 @@ Without <code>dir</code> the profile starts in the site's default directory.</li
 must exist. List only what the assistant needs, never a whole data area.</li>
 <li><code>default</code>: the profile listed first. A profile may not be called
 <code>default</code>: that name is kept for the site's default directory.</li>
-<li><code>opencode</code> (beside <code>profiles</code>, not inside one): another OpenCode
-version that the site offers, for every profile. The Server page shows the choice.</li>
+<li><code>opencode</code> (beside <code>profiles</code>, not inside one): the OpenCode
+version to run, for every profile. <code>"latest"</code> is the newest build the site
+offers; <code>"default"</code> (also what you get without this line) is the pinned version
+installed in <code>/usr/local/bin</code>; or name another version the site offers. The
+Server page shows the choice.</li>
 </ul>
 <p>To check the file after saving it, run:</p>
 <div class="codebox"><pre class="copy">python3 -m json.tool ~/.config/n2snassistant.json \
@@ -427,7 +432,7 @@ def server_page(
         "delete",
         "Delete",
         "alt2",
-        "Delete your assistant server? Anything OpenCode is running stops.",
+        "Delete the OpenCode server? Anything OpenCode is running stops.",
     )
     if state == "running":
         shown, actions = "Running", action("stop", "Stop") + delete
@@ -456,7 +461,7 @@ def server_page(
     return (
         f'{starting}<table class="status">{table}</table>'
         f'<div class="actions">{actions}{button("Back", "/", "alt2")}</div>'
-        "<ul><li><strong>Start</strong> starts your assistant server on the cluster; "
+        "<ul><li><strong>Start</strong> starts the OpenCode server on the cluster; "
         "it starts by itself too when you open the assistant.</li>"
         "<li><strong>Stop</strong> ends the server's job. Your files and profiles stay; "
         "anything OpenCode was running stops. To restart it, press Stop, then "
