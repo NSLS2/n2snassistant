@@ -19,8 +19,10 @@ import json
 
 from .connections import Provider, ProviderError
 
-# What Atlassian answers when a refresh token is no longer usable.
-DEAD_REFRESH_STATUS = {"http_400", "http_401", "http_403"}
+# What Atlassian answers when a refresh token is no longer usable (403 invalid_grant).
+# A 400 or 401 is the app's own fault (a wrong or rotated client secret): it keeps the
+# connection, which works again once the router is configured right.
+DEAD_REFRESH = "http_403"
 
 
 class JiraApp(Provider):
@@ -51,9 +53,7 @@ class JiraApp(Provider):
         resp = await self._fetch(
             f"{self.auth_url}/oauth/token",
             "POST",
-            body=json.dumps(
-                {"client_id": self.client_id, "client_secret": self._secret, **form}
-            ),
+            body=json.dumps({"client_id": self.client_id, "client_secret": self._secret, **form}),
             headers={"Content-Type": "application/json"},
         )
         data = json.loads(resp.body or b"{}")
@@ -90,7 +90,7 @@ class JiraApp(Provider):
                 {"grant_type": "refresh_token", "refresh_token": refresh_token}
             )
         except ProviderError as e:
-            if e.error in DEAD_REFRESH_STATUS:
+            if e.error == DEAD_REFRESH:
                 raise ProviderError("invalid_refresh_token", e.description) from None
             raise
 

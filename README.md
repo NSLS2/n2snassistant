@@ -624,9 +624,11 @@ A user can connect GitHub, Slack, Jira and Microsoft 365 at `/_assistant/connect
 one section each (Connect, Renew now, Disconnect). The token goes to
 `creds/github/token`, `creds/slack/token`, `creds/jira/token` or `creds/m365/token`
 next to the others, so `gh`, the `github-pat` skill, the `slack-read` skill, the
-`jira-read` skill and the `m365-read` skill work inside OpenCode. The connections are opt-in, independent
-of each other and of the Entra sign-in, and read only. GitHub and Slack use an
-OAuth app's user token; the apps' secrets must not be in a user's job, so:
+`jira-read` skill and the `m365-read` skill work inside OpenCode. The
+connections are opt-in, independent of each other and of the Entra sign-in, and
+read only, except Jira, whose scopes also let it change issues. GitHub, Slack
+and Jira use an OAuth app's user token; the apps' secrets must not be in a
+user's job, so:
 
 - The **token holder** keeps the PKCE verifier and the tokens, as for Entra.
   The Jupyter server sees only the code and the login name.

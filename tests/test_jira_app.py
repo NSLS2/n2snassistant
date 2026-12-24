@@ -94,3 +94,11 @@ async def test_revoke_only_forgets(fake):
     out = await _app(fake).exchange(_code(fake), "v")
     assert await _app(fake).revoke(out["access_token"]) is None
     assert out["access_token"] in fake.ACCESS
+
+
+async def test_a_wrong_client_secret_on_refresh_keeps_the_connection(fake):
+    first = await _app(fake).exchange(_code(fake), "v")
+    with pytest.raises(ProviderError) as e:
+        await _app(fake, secret="wrong").refresh(first["refresh_token"])
+    assert e.value.error == "http_401"
+    assert first["refresh_token"] in fake.REFRESH

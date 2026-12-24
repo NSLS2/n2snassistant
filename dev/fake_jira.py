@@ -34,9 +34,7 @@ def reset(offline_access: bool = True) -> None:
     REFRESH.clear()
     ACCESS.clear()
     STATE.clear()
-    STATE.update(
-        {"exchanges": 0, "refreshes": 0, "offline_access": offline_access, "queries": []}
-    )
+    STATE.update({"exchanges": 0, "refreshes": 0, "offline_access": offline_access, "queries": []})
 
 
 reset()
