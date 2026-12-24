@@ -109,7 +109,7 @@ async def test_a_wrong_client_secret_on_refresh_keeps_the_connection(fake):
 
 async def test_the_page_says_that_jira_can_change_data_connected_or_not(fake):
     for state in ({}, {"connected": True, "login": "jdoe@example.org"}):
-        assert "can change Jira" in ConnectionsPage.section(_app(fake), state)
+        assert "read and write access to Jira" in ConnectionsPage.section(_app(fake), state)
 
 
 async def test_the_login_comes_from_the_site_and_needs_no_profile_scope(fake):
