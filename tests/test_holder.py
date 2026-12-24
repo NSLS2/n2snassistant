@@ -442,7 +442,7 @@ def test_harden_process_makes_child_non_dumpable():
 
 # -- connections (GitHub, Slack) ------------------------------------------------
 
-PROVIDERS = ["github", "slack"]
+PROVIDERS = ["github", "slack", "jira"]
 
 
 class FakeBroker:
@@ -498,6 +498,17 @@ CONNECTIONS = {
             "authorize_url": "https://slack.example/oauth/v2/authorize",
             "redirect_uri": "https://assistant.example/_assistant/slack/callback",
             "query": {"user_scope": "channels:read,users:read"},
+        },
+        "jira": {
+            "client_id": "jira-client",
+            "authorize_url": "https://auth.example/authorize",
+            "redirect_uri": "https://assistant.example/_assistant/jira/callback",
+            "query": {
+                "audience": "api.example",
+                "scope": "read:jira-work offline_access",
+                "response_type": "code",
+                "prompt": "consent",
+            },
         },
     },
 }
@@ -562,6 +573,9 @@ def test_begin_is_a_pkce_authorize_url(conns, provider):
     assert q["code_challenge_method"] == ["S256"]
     assert "client_secret" not in q
     assert q.get("user_scope") == (["channels:read,users:read"] if provider == "slack" else None)
+    if provider == "jira":
+        assert q["audience"] == ["api.example"] and q["prompt"] == ["consent"]
+        assert q["scope"] == ["read:jira-work offline_access"] and q["response_type"] == ["code"]
 
 
 def test_token_files_exist_empty_from_the_start(conns, tmp_path):

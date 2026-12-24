@@ -38,7 +38,12 @@ BROKER_LIMIT = 30
 FIELD_MAX = 8192
 PAGE_URL = "/_assistant/connections"
 # Font Awesome brand icons, for a template that loads them.
-ICONS = {"github": "fab fa-github", "slack": "fab fa-slack", "m365": "fab fa-microsoft"}
+ICONS = {
+    "github": "fab fa-github",
+    "slack": "fab fa-slack",
+    "jira": "fab fa-jira",
+    "m365": "fab fa-microsoft",
+}
 # What to do about an error the user can fix.
 HINTS = {
     "wrong_organization": (
@@ -113,8 +118,9 @@ class ConnectionsPage(ConnectionBase):
         ]
         self.page(
             "Connections",
-            "<p>Connect your own accounts so the assistant can read them for you. Each "
-            "connection is optional, read only, and yours alone.</p>"
+            "<p>Connect your own accounts so the assistant can use them for you. Each "
+            "connection is optional and yours alone, and only reads unless it says "
+            "otherwise.</p>"
             + "".join(sections)
             + '<div class="actions"><a class="button reversed" href="/">Home</a>'
             '<a class="button" href="/_assistant/open">Open the assistant</a></div>',
