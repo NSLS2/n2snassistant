@@ -30,6 +30,14 @@ def test_a_starting_server_can_be_cancelled_and_shows_the_waiting_steps():
     assert actions(html) == ["stop"] and "Starting" in html and 'class="steps"' in html
 
 
+def test_stop_and_delete_forms_wait_for_the_hub_like_start_does():
+    html = server_page("running", SERVER, NOW)
+    assert html.count('<form class="stops"') == 2
+    assert 'class="starts"' not in html
+    for value in ("stop", "delete"):
+        assert f'name="action" value="{value}"' in html
+
+
 def test_a_stopping_server_offers_nothing():
     assert actions(server_page("pending:stop", SERVER, NOW)) == []
 
@@ -257,7 +265,7 @@ async def test_the_server_page_shows_the_versions_of_the_assistant_the_server_an
     handler, shown = versions_page({"version": "0.9.9", "opencode": {"version": "2.5.1"}})
     await ServerPage.get.__wrapped__(handler)
     assert f"<th>Assistant</th><td>{__version__}</td>" in shown["body"]
-    assert "<th>Your server</th><td>0.9.9</td>" in shown["body"]
+    assert "<th>OpenCode server</th><td>0.9.9</td>" in shown["body"]
     assert "<th>OpenCode</th><td>2.5.1</td>" in shown["body"]
 
 
@@ -276,7 +284,7 @@ async def test_the_server_page_shows_the_versions_of_the_assistant_the_server_an
 async def test_a_version_that_is_not_known_is_shown_as_unknown(status):
     handler, shown = versions_page(status)
     await ServerPage.get.__wrapped__(handler)
-    assert "<th>Your server</th><td>unknown</td>" in shown["body"]
+    assert "<th>OpenCode server</th><td>unknown</td>" in shown["body"]
     assert "<th>OpenCode</th><td>unknown</td>" in shown["body"]
 
 

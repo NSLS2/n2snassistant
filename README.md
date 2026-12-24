@@ -125,7 +125,7 @@ sequenceDiagram
     R->>H: POST /users/<name>/servers/<server> {profile}
   end
   alt server starting
-    R-->>U: "Starting your assistant" page (polls /_assistant/status)
+    R-->>U: "Starting OpenCode" page (polls /_assistant/status)
   end
 
   Note over U,T: 3. Assistant sign-in, prompt=none (silent while the Entra session lasts)
@@ -386,7 +386,7 @@ The Hub answers a start only when the spawn has finished, a few seconds later,
 so a small page script (`START_FORM_SCRIPT` in `router/pages.py`, on every
 page) disables the button of each form that can start the server (class
 `starts`: the landing page, **Start the assistant**, **Sign in again** and the
-Server page's **Start**), changes its label to "Starting your assistant…" and
+Server page's **Start**), changes its label to "Starting OpenCode…" and
 says so in a status line; Back to the page restores it. Without the script the
 forms work the same.
 
@@ -409,7 +409,7 @@ Under **Touch bar** it links to the user's own web UI with a choice for the
 touch composer bar in this browser (see Touch composer bar).
 
 The page also shows which versions run: **Assistant** (the router's
-n2snassistant), **Your server** (the server extension of the user's running
+n2snassistant), **OpenCode server** (the server extension of the user's running
 server, from its `/assistant/status`) and **OpenCode** (the version the
 user's OpenCode server gave in `GET /api/info` when it started, which
 OpenCode 2.5.1 marks experimental). One that cannot be read shows as
@@ -488,7 +488,9 @@ class names of the BNL web template: `button` (`reversed`, `alt2`), `boxed`
 from Tornado (403, 404, 500) is shown in the same template.
 
 The waiting page (the server is starting) shows the assistant's icon, a status
-line, the steps (starting the server on the cluster, then opening the
+line (OpenCode is starting on the cluster, usually under 30 seconds: the Hub's
+own start time was 16 s at the median and 23 s at the 95th percentile over 30
+days), the steps (starting the server on the cluster, then opening the
 assistant: the Hub reports one state for the whole start), the one under way in
 bold and marked with `aria-current`, the finished one ticked, and a
 light-hearted line that changes every 8 seconds. The status line announces a
@@ -510,7 +512,7 @@ landing page needs the choices. Unknown keys are ignored.
 ```json
 {
   "default": "myprofile1",
-  "opencode": "2.6.0",
+  "opencode": "latest",
   "profiles": {
     "myprofile1": {"dir": "~/myproject1"},
     "myprofile2": {
@@ -605,11 +607,16 @@ then passes `--opencode2-dir <opencode_versions_dir>/<version>` to the launcher
 `node_modules/@opencode/cli/bin/opencode.exe` and makes its own checks of the
 directory; a launcher without the option refuses to start.
 
-The value must be a version name (letters, digits, `.`, `_` and `-`, starting
-with a letter or digit: no `/` and no `..`) whose directory holds that
+`"latest"` is the newest build the site offers (the site keeps a `latest`
+directory), and `"default"` is the build the launcher installs, pinned in
+`/usr/local/bin`. `"default"` is the same as leaving the key out, and works
+even when `opencode_versions_dir` is empty.
+
+Any other value must be a version name (letters, digits, `.`, `_` and `-`,
+starting with a letter or digit: no `/` and no `..`) whose directory holds that
 executable. Anything else, or the key while `opencode_versions_dir` is empty,
 starts the launcher's default build; the reason is logged and shown on the
-Server page. Without the key nothing is passed.
+Server page. Without the key, or with `"default"`, nothing is passed.
 
 The Server page's **OpenCode choice** row shows the version the running sandbox
 started with ("site default" without one), the one the next start takes when
@@ -655,6 +662,12 @@ user's job, so:
 - The state of a provider that is not configured is simply absent: its routes
   answer 404, and `/_assistant/github` (the page of 0.0.8 and 0.0.9) leads to
   the connections page.
+- A failed Connect or sign-in is explained in a sentence first, and the error
+  code follows in a box (`error_code`, `failure` and `start_failure` in
+  `router/connection_handlers.py`). A server that does not know the provider
+  yet (`unknown_provider`, a server started before the provider was
+  configured) is told to stop and start again on the Server page. The page
+  shows the time left on a token as "about 59 min" or "about 7 h 3 min".
 
 **The Hub's side of the broker's access check.** The broker has to know that the
 user behind a Hub token may use the assistant: any Hub user has a token that

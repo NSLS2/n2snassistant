@@ -271,8 +271,8 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
         same-origin POST (SignIn.post), so that only the user starts it."""
         hidden = f'<input type="hidden" name="next" value="{xhtml_escape(next_url)}">'
         self.page(
-            "Your assistant is stopped",
-            "<p>Your assistant server is not running.</p>"
+            "OpenCode is stopped",
+            "<p>The OpenCode server is not running.</p>"
             '<div class="actions"><form class="starts" method="post" action="/_assistant/signin">'
             f"{hidden if next_url else ''}"
             '<button class="button reversed">Start the assistant</button></form>'
@@ -288,7 +288,7 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
                 await self.hub.start_server(name, token, self.conf.spawn_options)
         except HubError as e:
             self.page(
-                "Could not start your server",
+                "Could not start the OpenCode server",
                 f"<p>JupyterHub refused to start the <code>{self.hub.server_name}</code> "
                 f"server: {xhtml_escape(e.message)}</p>",
                 502,
@@ -385,7 +385,7 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
         except HubError as e:
             return self.page(
                 "Sign-in failed",
-                f"<p>Your server could not start the sign-in: "
+                f"<p>The OpenCode server could not start the sign-in: "
                 f"{xhtml_escape(e.message)}</p>{TRY_AGAIN}",
                 502,
             )
@@ -434,7 +434,7 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
             return False
         if state != "running":
             self.page(
-                "Starting your assistant",
+                "Starting OpenCode",
                 STARTING_BODY,
                 200,
                 refresh=True,
@@ -452,7 +452,7 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
                 except HubError as e:
                     self.page(
                         "Server not ready",
-                        "<p>Your server is running but did not answer: "
+                        "<p>The OpenCode server is running but did not answer: "
                         f"{xhtml_escape(e.message)}</p><p>Reload in a moment.</p>",
                         502,
                         refresh=True,
@@ -636,7 +636,7 @@ class Logout(Base):
             app_log.warning("assistant logout on the server failed: %r", e.message)
             stopped = ""
             failed = (
-                "<p>Your server could not be signed out "
+                "<p>The OpenCode server could not be signed out "
                 f"(<code>{xhtml_escape(e.message)}</code>), so OpenCode, its tokens "
                 "and connections may still be there until it stops. Stop it on the "
                 "<a href='/_assistant/server'>Server page</a>.</p>"
@@ -665,7 +665,7 @@ class Logout(Base):
         hub_logout = self.conf.hub_url.rstrip("/") + "/hub/logout"
         self.page(
             "Signed out",
-            f"<p>Signed out of the assistant{stopped}. Your server keeps "
+            f"<p>Signed out of the assistant{stopped}. The OpenCode server keeps "
             "running; the assistant asks before signing you in again. To end the "
             "server, its tokens and connections, Stop it on the "
             "<a href='/_assistant/server'>Server page</a>.</p>"
@@ -802,11 +802,11 @@ class ServerPage(Base):
         opencode = status.get("opencode")
         versions = [
             ("Assistant", __version__),
-            ("Your server", status.get("version")),
+            ("OpenCode server", status.get("version")),
             ("OpenCode", opencode.get("version") if isinstance(opencode, dict) else None),
         ]
         self.page(
-            "Your assistant server",
+            "OpenCode server",
             server_page(
                 state,
                 self.hub.server_model(model),
@@ -951,7 +951,7 @@ class EntraCallback(Base):
             app_log.warning("entra sign-in finish failed for %s: %r", self.user_name, detail)
             return self.page(
                 "Sign-in failed",
-                f"<p>Your server could not complete the sign-in: "
+                f"<p>The OpenCode server could not complete the sign-in: "
                 f"<code>{xhtml_escape(str(detail))}</code></p>{TRY_AGAIN}",
                 400,
             )
@@ -1476,7 +1476,7 @@ STARTING_SCRIPT = """
       // running: open the assistant; stopped (a server that was stopping when
       // the page was made): reload, which offers Start.
       if (s.server === 'running') {
-        if (phase !== 'open') { at('open'); say('Your server is ready; opening the assistant.'); }
+        if (phase !== 'open') { at('open'); say('OpenCode is ready; opening the assistant.'); }
         location.reload();
         return;
       }
@@ -1485,9 +1485,9 @@ STARTING_SCRIPT = """
         return;
       }
       if (s.server === 'pending:stop') {
-        say('Your previous server is still stopping; you can start it again once it has.');
+        say('The previous server is still stopping; you can start it again once it has.');
       } else if (s.server === 'pending:spawn' && Date.now() - started > 300000) {
-        say('This is taking longer than usual: the cluster is busy, and your request ' +
+        say('This is taking longer than usual: the cluster is busy, and the request ' +
             'is still in the queue.');
       }
       setTimeout(poll, 2000);

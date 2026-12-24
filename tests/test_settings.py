@@ -251,6 +251,12 @@ def test_an_offered_version_is_chosen(home, builds):
     assert opencode_version(builds) == ("2.6.0", "")
 
 
+def test_default_is_the_launchers_build_even_without_versions(home, builds):
+    write(home, {"opencode": "default"})
+    assert opencode_version(builds) == ("", "")
+    assert opencode_version("") == ("", "")
+
+
 @pytest.mark.parametrize(
     ("value", "note"),
     [

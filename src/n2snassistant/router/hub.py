@@ -210,7 +210,7 @@ class HubClient:
         # calls cannot keep it out, and it cannot fill the client either.
         key = (name, limited)
         if self.server_calls.get(key, 0) >= (SERVER_CALLS_PER_USER if limited else 1):
-            raise HubError(429, "too many requests to your server at once")
+            raise HubError(429, "too many requests to the OpenCode server at once")
         self.server_calls[key] = self.server_calls.get(key, 0) + 1
         try:
             return await self._request(

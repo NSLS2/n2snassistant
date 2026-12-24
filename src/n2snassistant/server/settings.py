@@ -35,7 +35,9 @@ and choosing it is remembered too.
 
 `opencode` names one of the OpenCode builds the site offers (a directory of
 the extension's `opencode_versions_dir`); it is read each time the sandbox
-starts. Without it, or when it is refused, the launcher's own build runs."""
+starts. `latest` is the newest build the site offers and `default` (also what
+no `opencode` key means) is the pinned build the launcher installs. When the
+choice is refused, the launcher's own build runs."""
 
 from __future__ import annotations
 
@@ -198,6 +200,8 @@ def opencode_version(versions_dir: str, settings_file: str = SETTINGS_FILE) -> t
     if not isinstance(data, dict) or "opencode" not in data:
         return "", ""
     name = data["opencode"]
+    if name == DEFAULT:
+        return "", ""
     if not versions_dir:
         return "", "this server offers no other OpenCode versions"
     if not isinstance(name, str) or not VERSION_NAME.fullmatch(name):

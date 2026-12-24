@@ -69,19 +69,40 @@ HINTS = {
 }
 
 
+def error_code(code: str) -> str:
+    return f'<div class="boxed warn"><p>Error: <code>{xhtml_escape(code)}</code></p></div>'
+
+
 def failure(detail: str) -> str:
-    """The page text for an error answer of the user's server: the code, its hint, the detail."""
+    """The page text for an error answer of the user's server: the hint or detail
+    first, then the code."""
     try:
         answer = json.loads(detail)
         code, more = str(answer.get("error", detail)), str(answer.get("detail", ""))
     except (ValueError, AttributeError):
         code, more = detail, ""
-    text = f"<p><code>{xhtml_escape(code)}</code></p>"
+    text = ""
     if code in HINTS:
         text += f"<p>{HINTS[code]}</p>"
     if more:
         text += f"<p>{xhtml_escape(more)}</p>"
-    return text
+    if not text:
+        text = "<p>The connection could not be completed.</p>"
+    return text + error_code(code)
+
+
+def start_failure(detail: str) -> str:
+    """The page text when the user's server refused to start a connection."""
+    try:
+        code = str(json.loads(detail).get("error", detail))
+    except (ValueError, AttributeError):
+        code = detail
+    if code == "unknown_provider":
+        return (
+            "<p>The OpenCode server does not know this connection yet. Stop it and "
+            "start it again on the Server page.</p>"
+        )
+    return "<p>The connection could not be started.</p>" + error_code(code)
 
 
 def cookie_name(provider: str) -> str:
@@ -109,7 +130,9 @@ class ConnectionsPage(ConnectionBase):
             status = await self.hub.server_api(self.user_name, self.user_token, "/assistant/status")
         except HubError as e:
             return self.page(
-                "Connections", f"<p>Your server did not answer: {xhtml_escape(e.message)}</p>", 502
+                "Connections",
+                f"<p>The OpenCode server did not answer: {xhtml_escape(e.message)}</p>",
+                502,
             )
         states = status.get("connections") or {}
         sections = [
@@ -133,10 +156,10 @@ class ConnectionsPage(ConnectionBase):
             valid = ""
             if state.get("expires_at"):
                 minutes = max(0, int((state["expires_at"] - time.time()) / 60))
-                valid = (
-                    f" The token is valid for about {minutes // 60} h {minutes % 60} min "
-                    "and is renewed automatically."
+                left = (
+                    f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{minutes} min"
                 )
+                valid = f" The token is valid for about {left} and is renewed automatically."
             body = (
                 f"<p>Connected as <code>{xhtml_escape(str(state.get('login')))}</code>.{valid}</p>"
                 f'<div class="actions"><form method="post" action="/_assistant/{name}/renew">'
@@ -180,9 +203,7 @@ class Connect(ConnectionBase):
                 body={},
             )
         except HubError as e:
-            return self.page(
-                "Connections", f"<p>Could not start: {xhtml_escape(e.message)}</p>", 502
-            )
+            return self.page("Connections", start_failure(e.message), 502)
         self.set_state_cookie(
             cookie_name(name), json.dumps({"state": reply["state"], "user": self.user_name})
         )
@@ -216,9 +237,8 @@ class Callback(ConnectionBase):
         error = self.get_argument("error", "")
         if error:
             more = self.get_argument("error_description", "")[:300]
-            text = f"<p><code>{xhtml_escape(error)}</code></p>"
-            if more:
-                text += f"<p>{xhtml_escape(more)}</p>"
+            text = f"<p>{xhtml_escape(more)}</p>" if more else "<p>The sign-in was refused.</p>"
+            text += error_code(error)
             return self.page("Not connected", text + again, 400)
         try:
             result = await self.hub.server_api(
