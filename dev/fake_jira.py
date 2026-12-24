@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import hashlib
 import json
 import secrets
 import sys
@@ -57,7 +59,7 @@ class Authorize(web.RequestHandler):
             raise web.HTTPError(400, "bad client_id")
         STATE["queries"].append(q)
         code = secrets.token_urlsafe(16)
-        CODES[code] = {"redirect_uri": q["redirect_uri"]}
+        CODES[code] = {"redirect_uri": q["redirect_uri"], "challenge": q.get("code_challenge", "")}
         self.redirect(
             q["redirect_uri"] + "?" + urllib.parse.urlencode({"code": code, "state": q["state"]})
         )
@@ -81,6 +83,11 @@ class Token(web.RequestHandler):
             entry = CODES.pop(g.get("code", ""), None)
             if entry is None or entry["redirect_uri"] != g.get("redirect_uri"):
                 return self.refuse(403, "invalid_grant")
+            # A code bound to a PKCE challenge needs the matching verifier.
+            if entry.get("challenge"):
+                digest = hashlib.sha256(g.get("code_verifier", "").encode()).digest()
+                if base64.urlsafe_b64encode(digest).rstrip(b"=").decode() != entry["challenge"]:
+                    return self.refuse(400, "invalid_request")
             STATE["exchanges"] += 1
         access = "jira-access-" + secrets.token_hex(8)
         ACCESS.add(access)

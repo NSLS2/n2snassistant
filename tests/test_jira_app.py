@@ -1,5 +1,7 @@
 """The router's Jira client against dev/fake_jira.py (a real HTTP server on a free port)."""
 
+import base64
+import hashlib
 import importlib.util
 import pathlib
 
@@ -39,9 +41,9 @@ def _app(fake, secret=None):
     )
 
 
-def _code(fake):
+def _code(fake, challenge=""):
     code = f"code-{len(fake.CODES)}"
-    fake.CODES[code] = {"redirect_uri": REDIRECT}
+    fake.CODES[code] = {"redirect_uri": REDIRECT, "challenge": challenge}
     return code
 
 
@@ -120,3 +122,22 @@ async def test_a_token_that_reaches_no_site_is_refused(fake):
     with pytest.raises(ProviderError) as e:
         await _app(fake).exchange(_code(fake), "v")
     assert e.value.error == "no_site"
+
+
+def _challenge(verifier):
+    digest = hashlib.sha256(verifier.encode()).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+async def test_a_code_bound_to_a_challenge_is_redeemed_with_the_verifier(fake):
+    code = _code(fake, challenge=_challenge("the-verifier"))
+    out = await _app(fake).exchange(code, "the-verifier")
+    assert out["access_token"] in fake.ACCESS
+
+
+async def test_a_refusal_carries_atlassians_reason_for_the_page(fake):
+    code = _code(fake, challenge=_challenge("the-verifier"))
+    with pytest.raises(ProviderError) as e:
+        await _app(fake).exchange(code, "another-verifier")
+    assert e.value.error == "http_400"
+    assert "invalid_request" in e.value.description

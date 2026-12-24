@@ -55,7 +55,14 @@ class Provider:
                 raise ProviderError(
                     "ratelimited", f"{self.title} is rate limiting the router"
                 ) from None
-            raise ProviderError(f"http_{e.code}", f"{self.title} refused the request") from None
+            raise ProviderError(
+                f"http_{e.code}", f"{self.title} refused the request{self.refusal(e)}"
+            ) from None
+
+    def refusal(self, error: HTTPClientError) -> str:
+        """What the provider said about a refused request, for the page. Empty unless
+        a provider knows a safe part of its answer to show."""
+        return ""
 
     async def exchange(self, code: str, verifier: str) -> dict:
         raise NotImplementedError

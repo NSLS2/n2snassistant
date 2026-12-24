@@ -3,8 +3,9 @@ client secret lives: Atlassian needs it to redeem a code and to refresh, and a u
 job must not hold it. The secret comes from the N2SNASSISTANT_JIRA_CLIENT_SECRET
 environment variable, never from a command line, and no token or secret is ever logged.
 
-Atlassian has no PKCE for this flow: the holder's code challenge is ignored. Refresh
-tokens rotate (every refresh returns the next one; the old one stops working), which
+Atlassian documents no PKCE for this flow, but the holder's code challenge is sent in the
+authorize URL, so the verifier is sent back: it works whether Atlassian honours it or not.
+Refresh tokens rotate (every refresh returns the next one; the old one stops working), which
 needs the `offline_access` scope. A refresh Atlassian refuses (403 `invalid_grant`: the
 token expired after 90 days of inactivity, the password changed, or it was already
 used) ends the connection. Atlassian documents no revoke call for these tokens, so
@@ -57,6 +58,16 @@ class JiraApp(Provider):
         self.auth_url = auth_url.rstrip("/")
         self.api_url = api_url.rstrip("/")
 
+    def refusal(self, error) -> str:
+        """Atlassian's `error` and `error_description` (never the request, so no secret
+        can be in it), cut short."""
+        try:
+            body = json.loads(error.response.body)
+            said = " ".join(str(body[k]) for k in ("error", "error_description") if k in body)
+        except (AttributeError, TypeError, ValueError):
+            return ""
+        return f": {said[:150]}" if said else ""
+
     async def _token_request(self, form: dict) -> dict:
         resp = await self._fetch(
             f"{self.auth_url}/oauth/token",
@@ -98,7 +109,14 @@ class JiraApp(Provider):
 
     async def exchange(self, code: str, verifier: str) -> dict:
         out = await self._token_request(
-            {"grant_type": "authorization_code", "code": code, "redirect_uri": self.redirect_uri}
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": self.redirect_uri,
+                # The sign-in URL carries a PKCE challenge: if Atlassian honours it, this
+                # is needed; if it ignores it, so is this.
+                "code_verifier": verifier,
+            }
         )
         out["login"] = await self.login(out["access_token"])
         return out

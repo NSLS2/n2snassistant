@@ -743,8 +743,11 @@ on the server (the second is the API host without `https://`). The scopes
 and `offline_access`) must be added to the app; `offline_access` gives the
 refresh token. The name shown on the page comes from Jira's `myself` on the
 first site the token reaches, so the app needs no User identity API
-(`read:me`). Atlassian has no PKCE for this flow (the holder's challenge is
-ignored), rotates the refresh token on every refresh (90 days of inactivity
+(`read:me`). Atlassian documents no PKCE for this flow, but the holder's
+challenge is in the authorize URL, so the verifier is sent back when the code is
+redeemed (it works whether Atlassian honours the challenge or not). The page
+shows Atlassian's own `error` text when a request is refused. The refresh token
+rotates on every refresh (90 days of inactivity
 ends it), and documents no revoke call, so Disconnect only forgets the tokens;
 the grant is removed in the person's Atlassian account. The access token
 lasts an hour and is renewed like the others.
