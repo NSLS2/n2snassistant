@@ -7,6 +7,7 @@ import pytest
 from tornado.httpserver import HTTPServer
 from tornado.testing import bind_unused_port
 
+from n2snassistant.router.connection_handlers import ConnectionsPage
 from n2snassistant.router.connections import ProviderError
 from n2snassistant.router.jira import JiraApp
 
@@ -102,3 +103,8 @@ async def test_a_wrong_client_secret_on_refresh_keeps_the_connection(fake):
         await _app(fake, secret="wrong").refresh(first["refresh_token"])
     assert e.value.error == "http_401"
     assert first["refresh_token"] in fake.REFRESH
+
+
+async def test_the_page_says_that_jira_can_change_data_connected_or_not(fake):
+    for state in ({}, {"connected": True, "login": "jdoe@example.org"}):
+        assert "can change Jira" in ConnectionsPage.section(_app(fake), state)

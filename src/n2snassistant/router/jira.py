@@ -32,6 +32,13 @@ class JiraApp(Provider):
         "Read and change issues you can see in NSLS-II Jira, through the NSLS-II Assistant "
         "Atlassian app."
     )
+    # Shown connected or not: this is the one connection that can change data.
+    help = (
+        "<p><strong>This connection can change Jira, not only read it:</strong> the "
+        "assistant can create issues, comment and move issues, as you, wherever your own "
+        "Jira permissions allow. Disconnect here, and remove the grant in your Atlassian "
+        "account, to take that away.</p>"
+    )
 
     def __init__(
         self,
