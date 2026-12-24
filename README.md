@@ -739,9 +739,11 @@ Atlassian Government Cloud has its own addresses: set `--jira-auth-url` /
 `--jira-api-url` on the router (`https://auth.atlassian-us-gov-mod.com`,
 `https://api.atlassian-us-gov-mod.com`) and `jira_auth_url` / `jira_audience`
 on the server (the second is the API host without `https://`). The scopes
-(`jira_scopes`, default `read:jira-work`, `read:jira-user`, `write:jira-work`,
-`read:me`, `offline_access`) must be added to the app; `offline_access` gives
-the refresh token. Atlassian has no PKCE for this flow (the holder's challenge is
+(`jira_scopes`, default `read:jira-work`, `read:jira-user`, `write:jira-work`
+and `offline_access`) must be added to the app; `offline_access` gives the
+refresh token. The name shown on the page comes from Jira's `myself` on the
+first site the token reaches, so the app needs no User identity API
+(`read:me`). Atlassian has no PKCE for this flow (the holder's challenge is
 ignored), rotates the refresh token on every refresh (90 days of inactivity
 ends it), and documents no revoke call, so Disconnect only forgets the tokens;
 the grant is removed in the person's Atlassian account. The access token
