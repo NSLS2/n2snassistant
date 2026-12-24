@@ -133,7 +133,6 @@ class AssistantServerExtension(ExtensionApp):
             "read:jira-work",
             "read:jira-user",
             "write:jira-work",
-            "read:me",
             "offline_access",
         ],
         help="The scopes requested at the Jira sign-in. They must be added to the "

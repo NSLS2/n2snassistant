@@ -5,7 +5,8 @@ request, rotating refresh tokens, and a refused refresh is a 403 `invalid_grant`
 
     GET  /authorize        redirects straight back with a code
     POST /oauth/token      code + client secret, or a refresh token + client secret
-    GET  /me               the profile for a live access token (needs read:me)
+    GET  /oauth/token/accessible-resources   the sites a live access token reaches
+    GET  /ex/jira/<id>/rest/api/2/myself    the user the token is for
     GET  /_test/state      what the tests assert on
 """
 
@@ -23,6 +24,7 @@ from tornado import web
 CLIENT_ID = "fake-jira-client"
 SECRET = "fake-jira-secret"
 EMAIL = "jdoe@example.org"
+CLOUD_ID = "00000000-0000-0000-0000-000000000000"
 CODES: dict[str, dict] = {}
 REFRESH: set[str] = set()
 ACCESS: set[str] = set()
@@ -34,7 +36,15 @@ def reset(offline_access: bool = True) -> None:
     REFRESH.clear()
     ACCESS.clear()
     STATE.clear()
-    STATE.update({"exchanges": 0, "refreshes": 0, "offline_access": offline_access, "queries": []})
+    STATE.update(
+        {
+            "exchanges": 0,
+            "refreshes": 0,
+            "offline_access": offline_access,
+            "no_sites": False,
+            "queries": [],
+        }
+    )
 
 
 reset()
@@ -82,12 +92,26 @@ class Token(web.RequestHandler):
         self.write(out)
 
 
-class Me(web.RequestHandler):
+def live(handler):
+    token = handler.request.headers.get("Authorization", "").removeprefix("Bearer ")
+    if token not in ACCESS:
+        raise web.HTTPError(401)
+
+
+class Sites(web.RequestHandler):
     def get(self):
-        token = self.request.headers.get("Authorization", "").removeprefix("Bearer ")
-        if token not in ACCESS:
-            raise web.HTTPError(401)
-        self.write({"account_id": "112233", "name": "J. Doe", "email": EMAIL})
+        live(self)
+        sites = [] if STATE["no_sites"] else [{"id": CLOUD_ID, "scopes": ["read:jira-user"]}]
+        self.set_header("Content-Type", "application/json")
+        self.write(json.dumps(sites))
+
+
+class Myself(web.RequestHandler):
+    def get(self, cloud_id):
+        live(self)
+        if cloud_id != CLOUD_ID:
+            raise web.HTTPError(404)
+        self.write({"accountId": "112233", "displayName": "J. Doe", "emailAddress": EMAIL})
 
 
 class TestState(web.RequestHandler):
@@ -100,7 +124,8 @@ def make_app() -> web.Application:
         [
             (r"/authorize", Authorize),
             (r"/oauth/token", Token),
-            (r"/me", Me),
+            (r"/oauth/token/accessible-resources", Sites),
+            (r"/ex/jira/([^/]+)/rest/api/2/myself", Myself),
             (r"/_test/state", TestState),
         ]
     )

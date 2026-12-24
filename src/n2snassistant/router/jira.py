@@ -16,6 +16,7 @@ The Atlassian Government Cloud uses other addresses than the commercial cloud
 from __future__ import annotations
 
 import json
+import urllib.parse
 
 from .connections import Provider, ProviderError
 
@@ -76,13 +77,24 @@ class JiraApp(Provider):
         }
 
     async def login(self, access_token: str) -> str:
+        """Who the token is, from Jira itself (read:jira-user), so the app needs no
+        User identity API (read:me): the first site the token reaches, then that
+        site's `myself`."""
+        headers = {"Authorization": f"Bearer {access_token}"}
         resp = await self._fetch(
-            f"{self.api_url}/me",
+            f"{self.api_url}/oauth/token/accessible-resources", "GET", headers=headers
+        )
+        sites = json.loads(resp.body)
+        if not sites:
+            raise ProviderError("no_site", "the token reaches no Jira site")
+        resp = await self._fetch(
+            f"{self.api_url}/ex/jira/{urllib.parse.quote(sites[0]['id'], safe='')}"
+            "/rest/api/2/myself",
             "GET",
-            headers={"Authorization": f"Bearer {access_token}"},
+            headers=headers,
         )
         me = json.loads(resp.body)
-        return me.get("email") or me["name"]
+        return me.get("emailAddress") or me["displayName"]
 
     async def exchange(self, code: str, verifier: str) -> dict:
         out = await self._token_request(
