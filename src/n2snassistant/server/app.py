@@ -111,6 +111,34 @@ class AssistantServerExtension(ExtensionApp):
         "https://github.com",
         help="GitHub's web address, where the browser is sent to authorize.",
     ).tag(config=True)
+    # -- Jira -----------------------------------------------------------------
+    jira_client_id = Unicode(
+        "",
+        help="Client ID of the Atlassian OAuth 2.0 (3LO) app behind the opt-in Jira "
+        "connection (the router holds its client secret). Empty disables it. The token "
+        "file is <creds_dir>/jira/token.",
+    ).tag(config=True)
+    jira_auth_url = Unicode(
+        "https://auth.atlassian.com",
+        help="Atlassian's sign-in address, where the browser is sent to authorize "
+        "(the Government Cloud has its own).",
+    ).tag(config=True)
+    jira_audience = Unicode(
+        "api.atlassian.com",
+        help="The `audience` of the authorization request: the API host of the same cloud.",
+    ).tag(config=True)
+    jira_scopes = List(
+        Unicode(),
+        default_value=[
+            "read:jira-work",
+            "read:jira-user",
+            "write:jira-work",
+            "read:me",
+            "offline_access",
+        ],
+        help="The scopes requested at the Jira sign-in. They must be added to the "
+        "Atlassian app; offline_access gives the refresh token.",
+    ).tag(config=True)
     # -- Slack ----------------------------------------------------------------
     slack_client_id = Unicode(
         "",
@@ -225,7 +253,12 @@ class AssistantServerExtension(ExtensionApp):
 
     @property
     def _connections_on(self) -> bool:
-        return bool(self.github_client_id or self.slack_client_id or self.m365_client_id)
+        return bool(
+            self.github_client_id
+            or self.slack_client_id
+            or self.jira_client_id
+            or self.m365_client_id
+        )
 
     def _expand(self, value: str) -> str:
         return os.path.expanduser(
@@ -284,8 +317,8 @@ class AssistantServerExtension(ExtensionApp):
         self.holder = None
         if self._connections_on and not self.client_id:
             raise ValueError(
-                "AssistantServerExtension: github_client_id, slack_client_id and "
-                "m365_client_id need client_id"
+                "AssistantServerExtension: github_client_id, slack_client_id, jira_client_id "
+                "and m365_client_id need client_id"
             )
         if self.client_id:
             settings = {
@@ -317,6 +350,18 @@ class AssistantServerExtension(ExtensionApp):
                     "query": {
                         "user_scope": ",".join(self.slack_user_scopes),
                         **({"team": self.slack_org_id} if self.slack_org_id else {}),
+                    },
+                }
+            if self.jira_client_id:
+                providers["jira"] = {
+                    "client_id": self.jira_client_id,
+                    "authorize_url": self.jira_auth_url.rstrip("/") + "/authorize",
+                    "redirect_uri": router + "/jira/callback",
+                    "query": {
+                        "audience": self.jira_audience,
+                        "scope": " ".join(self.jira_scopes),
+                        "response_type": "code",
+                        "prompt": "consent",
                     },
                 }
             if self.m365_client_id:

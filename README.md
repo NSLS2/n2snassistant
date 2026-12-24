@@ -618,13 +618,13 @@ the file has changed since, and why the file's choice is refused; its
 OpenCode upgrades the session database, so going back to an older version can
 fail (the launcher's database guard keeps backups).
 
-## Connections: GitHub, Slack and Microsoft 365 (optional)
+## Connections: GitHub, Slack, Jira and Microsoft 365 (optional)
 
-A user can connect GitHub, Slack and Microsoft 365 at `/_assistant/connections`,
+A user can connect GitHub, Slack, Jira and Microsoft 365 at `/_assistant/connections`,
 one section each (Connect, Renew now, Disconnect). The token goes to
-`creds/github/token`, `creds/slack/token` or `creds/m365/token` next to the
-others, so `gh`, the `github-pat` skill, the `slack-read` skill and the
-`m365-read` skill work inside OpenCode. The connections are opt-in, independent
+`creds/github/token`, `creds/slack/token`, `creds/jira/token` or `creds/m365/token`
+next to the others, so `gh`, the `github-pat` skill, the `slack-read` skill, the
+`jira-read` skill and the `m365-read` skill work inside OpenCode. The connections are opt-in, independent
 of each other and of the Entra sign-in, and read only. GitHub and Slack use an
 OAuth app's user token; the apps' secrets must not be in a user's job, so:
 
@@ -726,6 +726,24 @@ the router needs `N2SNASSISTANT_SLACK_CLIENT_SECRET`. Without it connecting
 works, and Renew now and every later refresh fail with `client_secret_needed`,
 which the page names.
 The secret stays on the router, as GitHub's does.
+
+**Jira.** An Atlassian OAuth 2.0 (3LO) app (private by default: turn on sharing
+under Distribution so other people can authorize it), callback
+`<public url>/_assistant/jira/callback`. Atlassian needs the app's client secret
+to redeem the code and to refresh, so it stays on the router
+(`N2SNASSISTANT_JIRA_CLIENT_SECRET`), as GitHub's does. Set `--jira-client-id`
+on the router and `AssistantServerExtension.jira_client_id` on the server. The
+Atlassian Government Cloud has its own addresses: set `--jira-auth-url` /
+`--jira-api-url` on the router (`https://auth.atlassian-us-gov-mod.com`,
+`https://api.atlassian-us-gov-mod.com`) and `jira_auth_url` / `jira_audience`
+on the server (the second is the API host without `https://`). The scopes
+(`jira_scopes`, default `read:jira-work`, `read:jira-user`, `write:jira-work`,
+`read:me`, `offline_access`) must be added to the app; `offline_access` gives
+the refresh token. Atlassian has no PKCE for this flow (the holder's challenge is
+ignored), rotates the refresh token on every refresh (90 days of inactivity
+ends it), and documents no revoke call, so Disconnect only forgets the tokens;
+the grant is removed in the person's Atlassian account. The access token
+lasts an hour and is renewed like the others.
 
 **Microsoft 365.** Mail and calendar, read only. It needs no secret, so the
 router is not involved beyond the page and the callback: it is another Entra

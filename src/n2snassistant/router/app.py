@@ -86,6 +86,7 @@ from .handlers import (
 )
 from .hub import HubClient
 from .icons import ICON_ROUTES
+from .jira import JiraApp
 from .logs import repeated_denial
 from .pages import DEFAULT_TEMPLATE, StaticFiles
 from .slack import SlackApp
@@ -185,6 +186,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="the GitHub App's slug (github.com/apps/<slug>), for the Connections page's "
         "link to install the app on a personal account; empty: no link",
     )
+    p.add_argument(
+        "--jira-client-id",
+        default=_env("JIRA_CLIENT_ID"),
+        help="client ID of the Atlassian OAuth 2.0 (3LO) app for the opt-in Jira connection; "
+        "its client secret is read from N2SNASSISTANT_JIRA_CLIENT_SECRET (never a flag)",
+    )
+    p.add_argument("--jira-auth-url", default=_env("JIRA_AUTH_URL", "https://auth.atlassian.com"))
+    p.add_argument("--jira-api-url", default=_env("JIRA_API_URL", "https://api.atlassian.com"))
     p.add_argument(
         "--slack-client-id",
         default=_env("SLACK_CLIENT_ID"),
@@ -319,6 +328,18 @@ def make_app(args: argparse.Namespace) -> web.Application:
             args.github_url,
             args.github_api_url,
             app_slug=args.github_app_slug,
+        )
+    if args.jira_client_id:
+        secret = os.environ.get("N2SNASSISTANT_JIRA_CLIENT_SECRET")
+        if not secret:
+            app_log.error("--jira-client-id needs N2SNASSISTANT_JIRA_CLIENT_SECRET")
+            sys.exit(2)
+        connections["jira"] = JiraApp(
+            args.jira_client_id,
+            secret,
+            callback.format("jira"),
+            args.jira_auth_url,
+            args.jira_api_url,
         )
     if args.slack_client_id:
         if not args.slack_enterprise_id:

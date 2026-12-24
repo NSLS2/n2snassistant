@@ -38,7 +38,12 @@ BROKER_LIMIT = 30
 FIELD_MAX = 8192
 PAGE_URL = "/_assistant/connections"
 # Font Awesome brand icons, for a template that loads them.
-ICONS = {"github": "fab fa-github", "slack": "fab fa-slack", "m365": "fab fa-microsoft"}
+ICONS = {
+    "github": "fab fa-github",
+    "slack": "fab fa-slack",
+    "jira": "fab fa-jira",
+    "m365": "fab fa-microsoft",
+}
 # What to do about an error the user can fix.
 HINTS = {
     "wrong_organization": (
