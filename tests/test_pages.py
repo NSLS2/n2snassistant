@@ -308,6 +308,11 @@ def test_every_page_has_the_start_form_script_and_the_waiting_page_both():
     assert "e.persisted" in START_FORM_SCRIPT and "b.disabled = false" in START_FORM_SCRIPT
 
 
+def test_the_form_script_also_says_when_a_server_is_stopping():
+    for text in ("form.stops", "Stopping your assistant", "Stopping your server; this takes"):
+        assert text in START_FORM_SCRIPT
+
+
 def test_every_page_adds_copy_buttons_only_where_the_clipboard_works():
     assert COPY_SCRIPT in page_script(False) and COPY_SCRIPT in page_script(True)
     for text in ("pre.copy", "navigator.clipboard", "isSecureContext", "'Copied'"):

@@ -119,13 +119,13 @@ details.help summary { cursor: pointer; color: #105c78; }
 <body><h1>%%TITLE%%</h1>%%BODY%%%%SCRIPT%%</body></html>
 """.replace("</style>", STARTING_CSS + "</style>")
 
-# On every page: a form that starts the server (class "starts") waits for the
-# Hub to answer, a few seconds with the old page unchanged, so its button says
-# what is happening. Without the script the form works as before.
+# On every page: a form that starts (class "starts") or stops (class "stops") the
+# server waits for the Hub to answer, a few seconds with the old page unchanged, so
+# its button says what is happening. Without the script the form works as before.
 START_FORM_SCRIPT = """
 <script>
 (function () {
-  var forms = document.querySelectorAll('form.starts');
+  var forms = document.querySelectorAll('form.starts, form.stops');
   if (!forms.length) { return; }
   var note = document.createElement('p');
   note.className = 'start-note';
@@ -135,14 +135,17 @@ START_FORM_SCRIPT = """
   actions.parentNode.insertBefore(note, actions.nextSibling);
   document.addEventListener('submit', function (e) {
     var form = e.target;
-    if (e.defaultPrevented || !form.classList.contains('starts')) { return; }
+    var stops = form.classList.contains('stops');
+    if (e.defaultPrevented || !(stops || form.classList.contains('starts'))) { return; }
     var b = form.querySelector('button');
     if (b) {
       b.setAttribute('data-label', b.textContent);
       b.disabled = true;
-      b.textContent = 'Starting your assistant\u2026';
+      b.textContent = stops ? 'Stopping your assistant\u2026' : 'Starting your assistant\u2026';
     }
-    note.textContent = 'Starting your server; this takes a few seconds.';
+    note.textContent = stops
+      ? 'Stopping your server; this takes a few seconds.'
+      : 'Starting your server; this takes a few seconds.';
   });
   // Back from the next page shows this one from the cache: the button again.
   window.addEventListener('pageshow', function (e) {
@@ -373,7 +376,8 @@ def when(iso: str | None, now: datetime) -> str:
 
 def action(name: str, label: str, kind: str = "", confirm: str = "") -> str:
     check = f" onsubmit=\"return confirm('{confirm}')\"" if confirm else ""
-    starts = ' class="starts"' if name == "start" else ""
+    kind_class = {"start": "starts", "stop": "stops", "delete": "stops"}.get(name)
+    starts = f' class="{kind_class}"' if kind_class else ""
     return (
         f'<form{starts} method="post" action="/_assistant/server"{check}>'
         f'<input type="hidden" name="action" value="{name}">'

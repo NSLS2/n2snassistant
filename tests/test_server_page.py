@@ -30,6 +30,14 @@ def test_a_starting_server_can_be_cancelled_and_shows_the_waiting_steps():
     assert actions(html) == ["stop"] and "Starting" in html and 'class="steps"' in html
 
 
+def test_stop_and_delete_forms_wait_for_the_hub_like_start_does():
+    html = server_page("running", SERVER, NOW)
+    assert html.count('<form class="stops"') == 2
+    assert 'class="starts"' not in html
+    for value in ("stop", "delete"):
+        assert f'name="action" value="{value}"' in html
+
+
 def test_a_stopping_server_offers_nothing():
     assert actions(server_page("pending:stop", SERVER, NOW)) == []
 
