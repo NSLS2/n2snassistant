@@ -4,12 +4,18 @@ messages, errors): one HTML template with three markers, `%%TITLE%%`,
 own file (`--page-template`) and serves the files it needs (`--static-dir`, at
 `/_assistant/static/`). The markup of the bodies uses the class names of the
 BNL web template (`button`, `boxed`, `sidebar`) plus `panel`, `actions` and
-`status`, which the built-in template styles and a site template may style."""
+`status`, which the built-in template styles and a site template may style.
+
+The same pages are also served under `/_assistant/app/` in APP_TEMPLATE, which
+a site cannot replace: a compact page for the installed app window, in the
+light or dark scheme."""
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from tornado import web
@@ -96,8 +102,15 @@ table.status { border-collapse: collapse; margin-bottom: 1.5em; }
 table.status th, table.status td { border: 1px solid #c0c0c0; padding: .15em .6em;
                                    text-align: left; }
 table.status th { background: #eaeaea; }
-.project form { display: flex; gap: .6em; align-items: center; margin: .2em 0; }
-.project select { flex: 0 1 22em; min-width: 0; padding: .4em .5em; font: inherit;
+table.status td { overflow-wrap: anywhere; }
+@media (max-width: 36em) {
+  table.status, table.status tbody, table.status tr { display: block; }
+  table.status th, table.status td { display: block; width: auto; }
+  table.status th { border-bottom: 0; }
+}
+.project form { display: flex; flex-wrap: wrap; gap: .6em; align-items: center;
+  margin: .2em 0; }
+.project select { flex: 1 1 12em; max-width: 22em; min-width: 0; padding: .4em .5em; font: inherit;
                   background: #fff; border: 1px solid #c0c0c0; }
 .project .button { margin: 0; padding: .4em 1em; }
 .project small { display: block; margin-top: .3em; color: #636667; }
@@ -201,13 +214,238 @@ COPY_SCRIPT = """
 </script>
 """
 
-MARKERS = re.compile(r"%%(TITLE|BODY|SCRIPT)%%")
+MARKERS = re.compile(r"%%(TITLE|BODY|SCRIPT|NAV|SCHEME|THEME)%%")
 
 
-def render(template: str, title: str, body: str, script: str = "") -> str:
+def render(
+    template: str, title: str, body: str, script: str = "", nav: str = "", scheme: str = ""
+) -> str:
     # One pass, so a marker inside the body or title is not replaced again.
-    values = {"TITLE": xhtml_escape(title), "BODY": body, "SCRIPT": script}
+    values = {
+        "TITLE": xhtml_escape(title),
+        "BODY": body,
+        "SCRIPT": script,
+        "NAV": nav,
+        "SCHEME": f' data-scheme="{scheme}"' if scheme else "",
+        "THEME": theme_meta(scheme),
+    }
     return MARKERS.sub(lambda m: values[m.group(1)], template)
+
+
+# -- The app pages -----------------------------------------------------------
+
+APP_PREFIX = "/_assistant/app"
+SCHEMES = ("light", "dark")
+# The window's title bar and the page's bar share a colour in each scheme.
+BAR = {"light": "#105c78", "dark": "#0b2e3b"}
+# The links and form actions that have an app version (a page under APP_PREFIX
+# keeps the user there), and the pages that move to it in the app window.
+APP_LINKS = re.compile(
+    r"/_assistant/(server|connections|project|[a-z0-9]+/(?:connect|renew|disconnect))"
+)
+LINK_ATTRIBUTE = re.compile(r"""(href|action)=(["'])(/[^"']*)\2""")
+APP_PAGES = {
+    "/": APP_PREFIX + "/",
+    "/_assistant/server": APP_PREFIX + "/server",
+    "/_assistant/connections": APP_PREFIX + "/connections",
+}
+
+APP_DARK = (
+    "--bg:#11181c;--surface:#1a2329;--text:#e4ebee;--muted:#9aa9b1;--border:#2e3b43;"
+    "--link:#6cc4e0;--accent:#6cc4e0;--accent-text:#0b2e3b;--code:#243139;"
+    "--warn-bg:#3a3217;--warn-border:#8a6d1f;--field:#11181c;color-scheme:dark;"
+)
+
+# The brand icons of the connection panels (the classes of Font Awesome, which only
+# a site template loads), drawn as masks so they take the text colour.
+BRAND_ICONS = {
+    "github": (
+        "0 0 16 16",
+        '<path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 '
+        "0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15"
+        "-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07"
+        "-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 "
+        "2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 "
+        "1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 "
+        '1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>',
+    ),
+    "slack": (
+        "0 0 24 24",
+        '<rect x="8.5" y="2" width="3.5" height="8.5" rx="1.75"/>'
+        '<rect x="13.5" y="8.5" width="8.5" height="3.5" rx="1.75"/>'
+        '<rect x="12" y="13.5" width="3.5" height="8.5" rx="1.75"/>'
+        '<rect x="2" y="12" width="8.5" height="3.5" rx="1.75"/>',
+    ),
+    "jira": (
+        "0 0 24 24",
+        '<path fill-rule="evenodd" d="M12 2l10 10-10 10L2 12zM12 7.5L16.5 12 12 16.5 7.5 12z"/>',
+    ),
+    "microsoft": (
+        "0 0 24 24",
+        '<path d="M2 2h9.5v9.5H2zM12.5 2H22v9.5h-9.5zM2 12.5h9.5V22H2zM12.5 12.5H22V22h-9.5z"/>',
+    ),
+}
+
+
+def brand_icon_css() -> str:
+    rules = [
+        ".fab { display: inline-block; width: 1em; height: 1em; vertical-align: -.12em;"
+        " background: currentColor; -webkit-mask: var(--icon) center / contain no-repeat;"
+        " mask: var(--icon) center / contain no-repeat; }"
+    ]
+    for name, (box, shapes) in BRAND_ICONS.items():
+        svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{box}">{shapes}</svg>'
+        rules.append(f'.fa-{name} {{ --icon: url("data:image/svg+xml,{quote(svg)}"); }}')
+    return "\n".join(rules) + "\n"
+
+
+APP_CSS = (
+    """
+:root { --bg:#f3f6f7; --surface:#fff; --text:#1d2b32; --muted:#5b6b73; --border:#d3dce0;
+  --link:#105c78; --accent:#25728d; --accent-text:#fff; --code:#e9eef0;
+  --warn-bg:#fff7d6; --warn-border:#e3c04a; --field:#fff; --bar:%LIGHT_BAR%;
+  color-scheme: light; }
+:root[data-scheme="dark"] { %DARK% --bar:%DARK_BAR%; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-scheme]) { %DARK% --bar:%DARK_BAR%; } }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: .6em;
+  padding: .4em 1em; background: var(--bar); color: #fff; }
+.bar img { width: 28px; height: 28px; border-radius: 6px; }
+.bar nav { display: flex; gap: .2em; margin-left: auto; }
+.bar nav a { padding: .2em .8em; color: #fff; text-decoration: none; opacity: .85;
+  border-radius: 999px; }
+.bar nav a[aria-current] { background: rgba(255,255,255,.2); opacity: 1; }
+@media (max-width: 32em) { .bar strong { display: none; } .bar nav a { padding: .2em .6em; } }
+main { max-width: 46em; margin: 0 auto; padding: .5em 1em 3em; }
+h1 { margin: .7em 0 .5em; font-size: 1.5em; }
+h3 { margin: 0 0 .4em; }
+a { color: var(--link); }
+code { padding: 0 .3em; background: var(--code); border-radius: 4px; }
+.button { display: inline-block; padding: .4em 1em; margin: 0; color: var(--accent);
+  font: inherit; font-weight: 600; text-decoration: none; cursor: pointer;
+  background: transparent; border: 1px solid var(--accent); border-radius: 8px; }
+.button:hover, .button.reversed { color: var(--accent-text); background: var(--accent); }
+.button.reversed:hover { color: var(--accent); background: transparent; }
+.button.alt2 { color: var(--muted); border-color: var(--muted); }
+.button.alt2:hover { color: var(--bg); background: var(--muted); }
+.button:disabled { opacity: .6; cursor: default; }
+.actions { display: flex; flex-wrap: wrap; gap: .7em; margin: 0 0 1.2em; }
+.actions form { margin: 0; }
+.panel, .boxed, .starting { padding: .6em 1.1em; margin: 0 0 1em; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 10px; }
+.boxed.warn { background: var(--warn-bg); border-color: var(--warn-border); }
+.boxed p:last-child, .panel p:last-child { margin-bottom: .6em; }
+table.status { width: 100%; margin: 0 0 1.2em; border-collapse: collapse;
+  background: var(--surface); border: 1px solid var(--border); }
+table.status th, table.status td { padding: .35em .7em; text-align: left; vertical-align: top;
+  border: 1px solid var(--border); }
+table.status th { width: 30%; background: var(--code); }
+table.status td { overflow-wrap: anywhere; }
+@media (max-width: 36em) {
+  table.status, table.status tbody, table.status tr { display: block; }
+  table.status th, table.status td { display: block; width: auto; }
+  table.status th { border-bottom: 0; }
+}
+.project form { display: flex; flex-wrap: wrap; gap: .6em; align-items: center;
+  margin: .2em 0; }
+.project select { flex: 1 1 12em; max-width: 22em; min-width: 0; padding: .4em .5em; font: inherit;
+  color: var(--text); background: var(--field); border: 1px solid var(--border);
+  border-radius: 6px; }
+.project small, .quote, .steps li { color: var(--muted); }
+.project small { display: block; margin-top: .3em; }
+.codebox { position: relative; margin: 0 0 1em; }
+.codebox pre { margin: 0; padding: .8em 3em .8em 1em; overflow-x: auto; font-size: 90%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--code); border: 1px solid var(--border); border-radius: 6px; }
+.codebox .copy-button { position: absolute; top: .4em; right: .4em; display: flex;
+  align-items: center; justify-content: center; width: 2em; height: 2em; padding: 0;
+  color: var(--muted); cursor: pointer; background: transparent;
+  border: 1px solid transparent; border-radius: 4px; }
+.codebox .copy-button:hover, .codebox .copy-button:focus-visible { color: var(--link);
+  border-color: var(--border); }
+.codebox .copy-button svg { width: 1.1em; height: 1.1em; }
+.starting { text-align: center; }
+.starting-icon { display: block; width: 64px; height: 64px; margin: .4em auto 1em; }
+.starting .status { margin: 0 0 1em; }
+.steps { display: inline-block; margin: 0 0 1em; padding-left: 1.6em; text-align: left; }
+.steps li.now, .steps li.done { color: var(--text); }
+.steps li.now { font-weight: bold; }
+.steps li.done::marker { content: "\\2713  "; color: var(--link); }
+.quote { min-height: 1.6em; margin: 0; font-style: italic; font-size: 90%; }
+details.help { margin: 0 0 1.2em; }
+details.help summary { color: var(--link); cursor: pointer; }
+""".replace("%DARK%", APP_DARK)
+    .replace("%LIGHT_BAR%", BAR["light"])
+    .replace("%DARK_BAR%", BAR["dark"])
+    + brand_icon_css()
+)
+
+APP_TEMPLATE = (
+    """<!doctype html>
+<html lang="en"%%SCHEME%%><head><meta charset="utf-8"><title>%%TITLE%%</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+%%THEME%%
+<link rel="icon" href="/icons/prod/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/icons/prod/favicon-96x96.png">
+<link rel="apple-touch-icon" href="/icons/prod/apple-touch-icon.png">
+<style>"""
+    + APP_CSS
+    + """</style></head>
+<body><header class="bar"><img src="/icons/prod/web-app-manifest-192x192.png" alt="">
+<strong>Assistant</strong>%%NAV%%</header>
+<main><h1>%%TITLE%%</h1>%%BODY%%</main>%%SCRIPT%%</body></html>
+"""
+)
+
+# In the installed app window, a page that has an app version moves to it.
+APP_REDIRECT = """
+<script>
+if (["standalone", "minimal-ui", "window-controls-overlay"].some(function (mode) {
+  return matchMedia("(display-mode: " + mode + ")").matches;
+})) { location.replace(%TARGET%); }
+</script>
+"""
+
+
+def theme_meta(scheme: str) -> str:
+    """The window's title bar colour: the scheme chosen, else the system's."""
+    if scheme in SCHEMES:
+        return f'<meta name="theme-color" content="{BAR[scheme]}">'
+    return "".join(
+        f'<meta name="theme-color" content="{BAR[name]}" media="(prefers-color-scheme: {name})">'
+        for name in SCHEMES
+    )
+
+
+def app_path(url: str) -> str:
+    """The app version of a page or form path, or `url` when it has none."""
+    if url == "/":
+        return APP_PREFIX + "/"
+    found = APP_LINKS.fullmatch(url)
+    return f"{APP_PREFIX}/{found[1]}" if found else url
+
+
+def app_links(body: str) -> str:
+    return LINK_ATTRIBUTE.sub(lambda m: f"{m[1]}={m[2]}{app_path(m[3])}{m[2]}", body)
+
+
+def app_nav(path: str, connections: bool) -> str:
+    items = [("Home", APP_PREFIX + "/")]
+    if connections:
+        items.append(("Connections", APP_PREFIX + "/connections"))
+    items.append(("Server", APP_PREFIX + "/server"))
+    links = []
+    for label, href in items:
+        here = ' aria-current="page"' if path.rstrip("/") == href.rstrip("/") else ""
+        links.append(f'<a href="{href}"{here}>{label}</a>')
+    return "<nav>" + "".join(links) + "</nav>"
+
+
+def app_redirect(path: str) -> str:
+    target = APP_PAGES.get(path)
+    return APP_REDIRECT.replace("%TARGET%", json.dumps(target)) if target else ""
 
 
 class StaticFiles(PathOnlyLogs, web.StaticFileHandler):
@@ -319,7 +557,11 @@ anything it is running.</p>
 </details>"""
 
 
-def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
+def landing_user(
+    name: str, state: str, status: dict, providers: dict, compact: bool = False
+) -> str:
+    """The start page. `compact` (the app window) leaves out what the bar's links and
+    the profile help already say."""
     rows = [("Server", STATE_TEXT.get(state, "Starting"))]
     if state == "running":
         if status.get("signin_required"):
@@ -337,7 +579,7 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
         rows.append(("Profile", project_row(project)))
     table = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
     # A server from before profiles (0.0.20 and older) has no "profile" to explain.
-    profile_help = PROFILE_HELP if project and "profile" in project else ""
+    profile_help = PROFILE_HELP if project and "profile" in project and not compact else ""
     if state == "stopped":
         # Starting the server is the user's own same-origin POST, never a page load.
         buttons = (
@@ -347,13 +589,19 @@ def landing_user(name: str, state: str, status: dict, providers: dict) -> str:
         )
     else:
         buttons = button("Open the assistant", "/_assistant/open", "reversed")
-    if providers:
-        buttons += button("Connections", "/_assistant/connections")
-    buttons += button("Server", "/_assistant/server")
-    buttons += button("JupyterHub", "/_assistant/hub")
+    if not compact:
+        if providers:
+            buttons += button("Connections", "/_assistant/connections")
+        buttons += button("Server", "/_assistant/server")
+        buttons += button("JupyterHub", "/_assistant/hub")
     buttons += button("Sign out", "/_assistant/logout", "alt2")
+    intro = (
+        ""
+        if compact
+        else f"<p>Signed in to JupyterHub as <strong>{xhtml_escape(name)}</strong>.</p>"
+    )
     return (
-        f"<p>Signed in to JupyterHub as <strong>{xhtml_escape(name)}</strong>.</p>"
+        f"{intro}"
         f'<table class="status">{table}</table>{profile_help}'
         f'<div class="actions">{buttons}</div>'
     )

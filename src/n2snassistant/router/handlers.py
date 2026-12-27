@@ -13,6 +13,9 @@ The router's own host name (--public-url):
                                 to the user's server, which redeems the code
     /_assistant/status          JSON: server state and sign-in state
     /_assistant/server          the user's server: Start, Stop, Delete
+    /_assistant/app/...         the start, Connections and Server pages (and their forms) in
+                                the app window's template; ?scheme=light|dark keeps the
+                                OpenCode theme in a cookie
     /_assistant/logout          GET asks, POST signs out (server, connections, cookies)
     /sw.js                      a service worker that removes itself (no auth)
     /                           the landing page; any other page load goes to Open
@@ -58,10 +61,17 @@ from ..urls import without_token
 from .hub import BROKER_CALL_TIMEOUT, HOLDER_TIMEOUT, HubError
 from .logs import PathOnlyLogs
 from .pages import (
+    APP_PREFIX,
+    APP_TEMPLATE,
     COPY_SCRIPT,
     QUOTES,
+    SCHEMES,
     START_FORM_SCRIPT,
     STARTING_BODY,
+    app_links,
+    app_nav,
+    app_path,
+    app_redirect,
     landing_public,
     landing_user,
     render,
@@ -70,6 +80,9 @@ from .pages import (
 from .proxy import WebSocketRelay, proxy_http
 
 SIGNIN_COOKIE = "assistant-signin"
+# The OpenCode theme the app pages follow (light or dark), set by ?scheme=.
+SCHEME_COOKIE = "assistant-scheme"
+SCHEME_DAYS = 30
 # The web UI's session on its own host name (see Enter and OpenCode): a random
 # id; the router keeps what it stands for (settings["sessions"]).
 UI_COOKIE = "assistant-ui"
@@ -198,6 +211,10 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
         # ?token= on a WebSocket handshake whatever allow_token_in_url says.
         if self.request.headers.get("Sec-Fetch-Mode", "").lower() == "websocket":
             raise web.HTTPError(400, "no WebSocket here")
+        if self.app_mode and self.request.method == "GET":
+            chosen = self.get_query_argument("scheme", None)
+            if chosen is not None:
+                self.set_scheme(chosen)
         user = await self.hub_auth.get_user(self, sync=False)
         # A signed-out request is sent to the Hub with its URI kept as the
         # place to return to; JupyterHub holds that for up to 20 minutes.
@@ -224,6 +241,41 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
     def _cookie(self, name: str) -> tuple[str, bool]:
         https = self.request.protocol == "https"
         return (f"__Host-{name}" if https else name), https
+
+    @property
+    def app_mode(self) -> bool:
+        """The app window's pages: under APP_PREFIX, or a callback that began there."""
+        path = self.request.path
+        return (
+            path == APP_PREFIX or path.startswith(APP_PREFIX + "/") or getattr(self, "_app", False)
+        )
+
+    @property
+    def scheme(self) -> str:
+        """The scheme the user's OpenCode uses ("" for the system's), from the cookie."""
+        if not hasattr(self, "_scheme"):
+            value = self.get_cookie(self._cookie(SCHEME_COOKIE)[0], "")
+            self._scheme = value if value in SCHEMES else ""
+        return self._scheme
+
+    def set_scheme(self, value: str) -> None:
+        full, https = self._cookie(SCHEME_COOKIE)
+        self._scheme = value if value in SCHEMES else ""
+        if self._scheme:
+            self.set_cookie(
+                full,
+                self._scheme,
+                expires_days=SCHEME_DAYS,
+                httponly=True,
+                secure=https,
+                samesite="Lax",
+                path="/",
+            )
+        else:
+            self.clear_cookie(full, path="/", secure=https, samesite="Lax")
+
+    def redirect(self, url, *args, **kwargs):
+        super().redirect(app_path(url) if self.app_mode else url, *args, **kwargs)
 
     def set_state_cookie(self, name: str, value: str) -> None:
         full, https = self._cookie(name)
@@ -358,6 +410,13 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
         script = START_FORM_SCRIPT + COPY_SCRIPT + (STARTING_SCRIPT if refresh else "")
         if status >= 400:
             body = f'<div class="boxed warn">{body}</div>'
+        if self.app_mode:
+            nav = app_nav(self.request.path, bool(self.settings["connections"]))
+            return self.finish(
+                render(APP_TEMPLATE, title, app_links(body), script, nav, self.scheme)
+            )
+        if self.request.method == "GET" and status < 400:
+            script += app_redirect(self.request.path)
         self.finish(render(self.conf.page_template, title, body, script))
 
     def write_error(self, status_code, **kwargs):
@@ -1018,9 +1077,20 @@ class Landing(Base):
             )
         self.page(
             "NSLS-II Assistant",
-            landing_user(name, state, status, self.settings["connections"]),
+            landing_user(name, state, status, self.settings["connections"], self.app_mode),
             refresh=state.startswith("pending"),
         )
+
+
+class AppHome(Landing):
+    """/_assistant/app/: the start page in the app window's template."""
+
+    async def prepare(self):
+        await Base.prepare(self)
+
+    @web.authenticated
+    async def get(self):
+        await self.landing()
 
 
 def ui_cookie(request, base: str = UI_COOKIE) -> tuple[str, bool]:

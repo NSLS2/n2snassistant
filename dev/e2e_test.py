@@ -158,6 +158,22 @@ def main() -> int:
     r = s.get(ROUTER + "/", headers={"Sec-Fetch-Mode": "cors"}, allow_redirects=False)
     check("a fetch of / is not the landing page (no sign-in: 403)", r.status_code == 403)
 
+    # An app page asks for the Hub sign-in too, and keeps the scheme asked for.
+    nav = {"Sec-Fetch-Mode": "navigate", "Accept": "text/html"}
+    r = requests.get(
+        ROUTER + "/_assistant/app/connections?scheme=dark",
+        headers=nav,
+        allow_redirects=False,
+        timeout=10,
+    )
+    check(
+        "signed out: an app page goes to the Hub sign-in, with the scheme kept",
+        r.status_code == 302
+        and "/hub/" in r.headers.get("Location", "")
+        and "assistant-scheme=dark" in r.headers.get("Set-Cookie", ""),
+        f"{r.status_code} {r.headers}",
+    )
+
     # 1. First visit: Sign in sends the browser to the Hub to sign in.
     r = s.get(ROUTER + "/_assistant/signin", allow_redirects=True)
     check("redirected to hub login", "/hub/login" in r.url, r.url)
@@ -918,6 +934,67 @@ def main() -> int:
     r = s.get(r.headers["Location"], allow_redirects=True)
     check("connect again", "Connected as" in r.text and gh_file.read_text().startswith("ghu_"))
 
+    # 7c2. The same page in the app window's template: the scheme OpenCode asked for is kept,
+    # every link and form stays under /_assistant/app, and the way to GitHub and back too.
+    app = ROUTER + "/_assistant/app"
+    r = s.get(ROUTER + PAGE)
+    check(
+        "the normal connections page moves into the app window, and is not the app template",
+        'location.replace("/_assistant/app/connections")' in r.text and 'class="bar"' not in r.text,
+        r.text[-300:],
+    )
+    r = s.get(app + "/connections?scheme=dark")
+    check(
+        "the app connections page is the app template in the scheme asked for",
+        r.status_code == 200
+        and 'class="bar"' in r.text
+        and '<html lang="en" data-scheme="dark">' in r.text
+        and "E2E site" not in r.text
+        and "Connected as" in r.text,
+        f"{r.status_code} {r.text[:300]}",
+    )
+    check(
+        "... its forms and links stay in the app",
+        'action="/_assistant/app/github/disconnect"' in r.text
+        and 'href="/_assistant/app/"' in r.text
+        and 'action="/_assistant/github' not in r.text
+        and 'href="/"' not in r.text,
+        r.text[-700:],
+    )
+    r = s.get(app + "/server")
+    check(
+        "the scheme is kept for the next page",
+        'class="bar"' in r.text and 'data-scheme="dark"' in r.text,
+        r.text[:300],
+    )
+    r = s.get(app + "/")
+    check(
+        "the app start page is compact",
+        r.status_code == 200
+        and 'class="bar"' in r.text
+        and "/_assistant/open" in r.text
+        and "<details" not in r.text
+        and "Signed in to JupyterHub" not in r.text,
+        r.text[:300],
+    )
+    r = s.get(app + "/connections?scheme=system")
+    check("any other scheme follows the system", "data-scheme" not in r.text.split("<style>")[0])
+    r = s.post(app + "/github/disconnect", headers=form, allow_redirects=True)
+    check(
+        "disconnect in the app returns to the app page",
+        r.url == app + "/connections" and "Connect GitHub" in r.text and 'class="bar"' in r.text,
+        f"{r.url} {r.text[:200]}",
+    )
+    r = s.post(app + "/github/connect", headers=form, allow_redirects=False)
+    r = s.get(r.headers["Location"], allow_redirects=True)
+    check(
+        "connect in the app comes back to the app page",
+        r.url == app + "/connections" and "Connected as" in r.text and 'class="bar"' in r.text,
+        f"{r.url} {r.text[:200]}",
+    )
+    r = s.post(app + "/github/renew", headers=form, allow_redirects=True)
+    check("renew in the app returns to the app page", r.url == app + "/connections", r.url)
+
     # 7d. Slack on the same page: a read-only user token, rotating and single use. Slack
     # refuses a refresh without the app's client secret for a web redirect, so the fake is
     # started with --need-secret and the router has the secret.
@@ -1196,7 +1273,7 @@ def main() -> int:
         "logout also revokes the github and slack tokens and empties their files, m365 too",
         m365_file.read_text() == ""
         and gh_file.read_text() == ""
-        and len(gh_state()["revoked"]) == 2
+        and len(gh_state()["revoked"]) == 3
         and slack_file.read_text() == ""
         and sorted(slack_state()["revoked"]) == sorted(slack_state()["issued"]),
         f"{gh_state()['revoked']} {slack_state()['revoked']}",

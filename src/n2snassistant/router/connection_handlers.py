@@ -205,7 +205,8 @@ class Connect(ConnectionBase):
         except HubError as e:
             return self.page("Connections", start_failure(e.message), 502)
         self.set_state_cookie(
-            cookie_name(name), json.dumps({"state": reply["state"], "user": self.user_name})
+            cookie_name(name),
+            json.dumps({"state": reply["state"], "user": self.user_name, "app": self.app_mode}),
         )
         url = reply["authorize_url"]
         if self.provider.login_hint and self.conf.login_domain:
@@ -227,6 +228,7 @@ class Callback(ConnectionBase):
         if not raw:
             return self.page("Connections", "<p>The connection took too long.</p>" + again, 400)
         pending = json.loads(raw)
+        self._app = bool(pending.get("app"))
         if pending.get("user") != self.user_name:
             return self.page(
                 "Connections", "<p>This was started by another JupyterHub user.</p>", 403
