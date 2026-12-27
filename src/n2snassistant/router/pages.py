@@ -671,11 +671,11 @@ def eastern(iso) -> str:
     """An ISO time as "2026-12-09 10:22 EST", "" when it is not one."""
     try:
         t = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
-    except ValueError:
+        if t.tzinfo is None:
+            return ""
+        return f"{t.astimezone(EASTERN):%Y-%m-%d %H:%M %Z}"
+    except (ValueError, OverflowError):
         return ""
-    if t.tzinfo is None:
-        return ""
-    return f"{t.astimezone(EASTERN):%Y-%m-%d %H:%M %Z}"
 
 
 def token_count(n) -> str:

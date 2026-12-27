@@ -383,8 +383,8 @@ def test_usage_not_counted_yet_and_text_from_the_gateway_is_escaped():
         "tier": "<b>",
         "note": "<script>",
         "day": {"limit": 5_000_000, "used": None, "resets": "not a time"},
-        "month": {"limit": None, "used": 950, "resets": None},
-        "as_of": None,
+        "month": {"limit": None, "used": 950, "resets": "9999-12-31T23:59:59-05:00"},
+        "as_of": "0001-01-01T00:00:00Z",
     }
     html = usage_part(server_page("running", SERVER, NOW, usage={"ok": True, "usage": usage}))
     assert "<th>Tier</th><td>&lt;b&gt;</td>" in html and "&lt;script&gt;" in html
@@ -413,7 +413,8 @@ def test_the_usage_section_when_there_are_no_figures(usage, text):
 async def test_the_server_page_asks_the_server_for_its_usage():
     handler, shown = versions_page({}, {"ok": True, "usage": USAGE})
     await ServerPage.get.__wrapped__(handler)
-    assert sorted(handler.hub.calls) == ["/assistant/status", "/assistant/usage"]
+    # The status first: a slow usage call must not hold it up in the token holder.
+    assert handler.hub.calls == ["/assistant/status", "/assistant/usage"]
     assert "<th>Tier</th><td>standard</td>" in shown["body"]
 
 

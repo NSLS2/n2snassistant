@@ -42,7 +42,6 @@ completed (redirecting to Entra, silently when possible).
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import hashlib
 import hmac
@@ -862,11 +861,11 @@ class ServerPage(Base):
         status, usage = {}, None
         if state == "running":
             # Only for the versions and the usage: a server that hangs must
-            # not hold up Stop and Delete.
-            status, usage = await asyncio.gather(
-                server_json(self, "/assistant/status", VERSION_TIMEOUT),
-                server_json(self, "/assistant/usage", USAGE_TIMEOUT),
-            )
+            # not hold up Stop and Delete. One after the other: both wait for
+            # the server's token holder, which answers one request at a time,
+            # and a slow gateway must not push the versions past their timeout.
+            status = await server_json(self, "/assistant/status", VERSION_TIMEOUT)
+            usage = await server_json(self, "/assistant/usage", USAGE_TIMEOUT)
         # An empty or odd answer counts as no versions and no usage, not as an
         # error page.
         status = status if isinstance(status, dict) else {}

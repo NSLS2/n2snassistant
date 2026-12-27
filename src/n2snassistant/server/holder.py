@@ -336,16 +336,23 @@ class GatewayUsage:
         self.url = url
         self.timeout = timeout
         self._opener = urllib.request.build_opener(_NoRedirect)
+        self._worker: threading.Thread | None = None
 
     def get(self, access_token: str) -> dict:
         # urllib's timeout is per socket read: a gateway that sends its answer
         # a byte at a time would hold the holder (and every sign-in behind it)
         # far longer. The call runs aside and is given up after `timeout` in all.
+        # One that was given up may still be reading: no second one starts
+        # until it ends, so they cannot pile up.
+        if self._worker is not None and self._worker.is_alive():
+            return {"ok": False, "error": "unavailable", "detail": "busy"}
         reply: dict = {}
-        worker = threading.Thread(target=lambda: reply.update(self._get(access_token)), daemon=True)
-        worker.start()
-        worker.join(self.timeout)
-        if worker.is_alive() or not reply:
+        self._worker = threading.Thread(
+            target=lambda: reply.update(self._get(access_token)), daemon=True
+        )
+        self._worker.start()
+        self._worker.join(self.timeout)
+        if self._worker.is_alive() or not reply:
             return {"ok": False, "error": "unavailable", "detail": "timeout"}
         return reply
 

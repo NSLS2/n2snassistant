@@ -1088,3 +1088,16 @@ def test_a_new_session_does_not_see_the_last_ones_usage(signed_in, gateway, agai
     _sign_in(signed_in)
     assert signed_in.handle({"op": "usage"}) == {"ok": False, "error": "blocked"}
     assert len(gateway.seen) == 2
+
+
+def test_no_second_request_while_a_given_up_one_is_still_answered(signed_in, gateway, clock):
+    gateway.trickle = 0.05
+    signed_in.usage.timeout = 0.5
+    assert signed_in.handle({"op": "usage"})["detail"] == "timeout"
+    clock.t += 61
+    assert signed_in.handle({"op": "usage"}) == {
+        "ok": False,
+        "error": "unavailable",
+        "detail": "busy",
+    }
+    assert len(gateway.seen) == 1
