@@ -1101,3 +1101,14 @@ def test_no_second_request_while_a_given_up_one_is_still_answered(signed_in, gat
         "detail": "busy",
     }
     assert len(gateway.seen) == 1
+
+
+def test_numbers_that_cannot_be_shown_are_dropped(signed_in, gateway):
+    body = (
+        b'{"tier": "t", "day": {"limit": NaN, "used": Infinity, "resets": null},'
+        b' "month": {"limit": 1e400, "used": ' + b"9" * 400 + b"}}"
+    )
+    gateway.reply = (200, {}, body)
+    usage = signed_in.handle({"op": "usage"})["usage"]
+    assert usage["day"] == {"limit": None, "used": None, "resets": None}
+    assert usage["month"] == {"limit": None, "used": None, "resets": None}

@@ -76,6 +76,7 @@ import base64
 import ctypes
 import hashlib
 import json
+import math
 import os
 import resource
 import secrets
@@ -311,9 +312,14 @@ def _text(value) -> str | None:
 
 
 def _number(value) -> int | float | None:
+    # json.loads accepts NaN, Infinity and integers no float can hold; the
+    # Server page divides these, so only finite numbers a float can hold pass.
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return value
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:
+        return None
 
 
 def _period(value) -> dict:
