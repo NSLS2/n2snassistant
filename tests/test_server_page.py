@@ -223,28 +223,34 @@ async def test_logout_does_not_claim_opencode_stopped_when_the_server_call_faile
     assert "OpenCode, its tokens" in shown["body"]
 
 
-def versions_page(status):
-    """The Server page of a running server whose /assistant/status answers
-    `status`, or fails (a HubError)."""
+def versions_page(status, usage=None, state="running"):
+    """The Server page of a server whose /assistant/status answers `status`
+    and /assistant/usage `usage`, or fails (a HubError)."""
     shown = {}
 
     class Hub:
+        def __init__(self):
+            self.calls = []
+
         async def user_model(self, name, token, include_stopped=False):
             return {}
 
         def server_state(self, model):
-            return "running"
+            return state
 
         def server_model(self, model):
             return SERVER
 
         async def server_api(self, name, token, path, **kwargs):
-            assert path == "/assistant/status"
             # A hung server must not hold up the page's Stop and Delete.
-            assert kwargs.get("timeout", 30) <= 5
-            if isinstance(status, Exception):
-                raise status
-            return status
+            assert (
+                kwargs.get("timeout", 30) <= {"/assistant/status": 5, "/assistant/usage": 8}[path]
+            )
+            self.calls.append(path)
+            answer = status if path == "/assistant/status" else usage
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
 
     handler = SimpleNamespace(
         user_name="jdoe",
@@ -346,3 +352,81 @@ async def test_the_server_page_passes_the_servers_opencode_choice_on():
     )
     await ServerPage.get.__wrapped__(handler)
     assert choice_row(shown["body"]) == "2.6.0"
+
+
+USAGE = {
+    "tier": "standard",
+    "day": {"limit": 5_000_000, "used": 1_250_000, "resets": "2026-12-28T05:00:00Z"},
+    "month": {"limit": 100_000_000, "used": 12_000_000, "resets": "2027-01-01T05:00:00Z"},
+    "note": "Example note",
+    "as_of": "2026-12-27T15:00:00Z",
+}
+
+
+def usage_part(html):
+    return html[html.index("<h2>AI gateway</h2>") :] if "<h2>AI gateway</h2>" in html else ""
+
+
+def test_the_server_page_shows_the_ai_gateway_usage():
+    html = usage_part(server_page("running", SERVER, NOW, usage={"ok": True, "usage": USAGE}))
+    assert "<th>Tier</th><td>standard</td>" in html
+    assert "<th>Today</th><td>1.2M of 5M tokens (25%)" in html
+    assert "Starts again 2026-12-28 00:00 EST" in html
+    assert "<th>This month</th><td>12M of 100M tokens (12%)" in html
+    assert "<th>Note</th><td>Example note</td>" in html
+    assert "<th>As of</th><td>2026-12-27 10:00 EST</td>" in html
+
+
+def test_usage_not_counted_yet_and_text_from_the_gateway_is_escaped():
+    usage = {
+        **USAGE,
+        "tier": "<b>",
+        "note": "<script>",
+        "day": {"limit": 5_000_000, "used": None, "resets": "not a time"},
+        "month": {"limit": None, "used": 950, "resets": None},
+        "as_of": None,
+    }
+    html = usage_part(server_page("running", SERVER, NOW, usage={"ok": True, "usage": usage}))
+    assert "<th>Tier</th><td>&lt;b&gt;</td>" in html and "&lt;script&gt;" in html
+    assert "<th>Today</th><td>Not counted yet, of 5M tokens</td>" in html
+    assert "<th>This month</th><td>950 tokens</td>" in html
+    assert "<script>" not in html and "As of" not in html and "Starts again" not in html
+
+
+@pytest.mark.parametrize(
+    ("usage", "text"),
+    [
+        (None, None),
+        ({"ok": False, "error": "not_configured"}, None),
+        ({"ok": False, "error": "not_signed_in"}, "Sign in to see your usage."),
+        ({"ok": False, "error": "blocked"}, "Your AI gateway access is blocked."),
+        ({"ok": False, "error": "unavailable", "status": 403}, "Usage not available right now."),
+        ({"ok": False, "error": "rate_limited"}, "Usage not available right now."),
+        ({"ok": True, "usage": "odd"}, "Usage not available right now."),
+    ],
+)
+def test_the_usage_section_when_there_are_no_figures(usage, text):
+    html = usage_part(server_page("running", SERVER, NOW, usage=usage))
+    assert html == ("" if text is None else f"<h2>AI gateway</h2><p>{text}</p>")
+
+
+async def test_the_server_page_asks_the_server_for_its_usage():
+    handler, shown = versions_page({}, {"ok": True, "usage": USAGE})
+    await ServerPage.get.__wrapped__(handler)
+    assert sorted(handler.hub.calls) == ["/assistant/status", "/assistant/usage"]
+    assert "<th>Tier</th><td>standard</td>" in shown["body"]
+
+
+@pytest.mark.parametrize("usage", [HubError(404, "not found"), None, [], "x"])
+async def test_an_older_or_failing_server_shows_no_usage(usage):
+    handler, shown = versions_page({"version": "0.9.9"}, usage)
+    await ServerPage.get.__wrapped__(handler)
+    assert "AI gateway" not in shown["body"]
+    assert "<th>OpenCode server</th><td>0.9.9</td>" in shown["body"]
+
+
+@pytest.mark.parametrize("state", ["stopped", "pending:spawn"])
+async def test_a_server_that_is_not_running_is_not_asked(state):
+    handler, shown = versions_page({}, {"ok": True, "usage": USAGE}, state=state)
+    await ServerPage.get.__wrapped__(handler)
+    assert handler.hub.calls == [] and "AI gateway" not in shown["body"]

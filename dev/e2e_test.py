@@ -662,6 +662,22 @@ def main() -> int:
         and "<th>OpenCode</th><td>0.0.0-fake</td>" in r.text,
         r.text[-800:],
     )
+    check(
+        "... and the user's AI gateway usage, asked with the user's own gateway token",
+        "<th>Tier</th><td>standard</td>" in r.text
+        and "<th>Today</th><td>1.2M of 5M tokens (25%)" in r.text
+        and "<th>This month</th><td>Not counted yet, of 100M tokens" in r.text
+        and "Made-up figures from the fake gateway" in r.text
+        and f"{USER}@example.org" not in r.text,
+        r.text[-1500:],
+    )
+    calls = entra_state()["usage_calls"]
+    s.get(ROUTER + "/_assistant/server", allow_redirects=False)
+    check(
+        "... and kept a minute by the token holder",
+        calls >= 1 and entra_state()["usage_calls"] == calls,
+        entra_state(),
+    )
     r = s.post(
         ROUTER + "/_assistant/server",
         data={"action": "stop"},

@@ -16,7 +16,11 @@ client, as Entra gives one: tenant, `appid`, `upn`, the delegated `scp`. The
 harness changes it through the test endpoint:
 
     POST /_test/graph   {"user": ..., "scp": ..., "roles": [...]}   (empty body resets)
-    GET  /_test/state   {"graph_codes": n, "graph_refreshes": n}
+    GET  /_test/state   {"graph_codes": n, "graph_refreshes": n, "usage_calls": n}
+
+It also plays the AI gateway's usage address for the holder's `usage` op:
+
+    GET  /usage/me      Bearer token for api://gateway: made-up figures; else 401
 """
 
 from __future__ import annotations
@@ -39,7 +43,7 @@ CODES: dict[str, dict] = {}
 REFRESH: dict[str, dict] = {}
 # What the harness changed about the Graph tokens, and how many were made.
 GRAPH: dict = {}
-COUNTS = {"graph_codes": 0, "graph_refreshes": 0}
+COUNTS = {"graph_codes": 0, "graph_refreshes": 0, "usage_calls": 0}
 OIDC = {"openid", "profile", "offline_access"}
 
 
@@ -174,6 +178,30 @@ class Token(web.RequestHandler):
         return self.fail("unsupported_grant_type", grant)
 
 
+class UsageMe(web.RequestHandler):
+    def get(self):
+        auth = self.request.headers.get("Authorization", "")
+        token = auth.removeprefix("Bearer ")
+        try:
+            claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "=="))
+        except (IndexError, ValueError):
+            claims = {}
+        if not auth.startswith("Bearer ") or claims.get("aud") != "api://gateway":
+            self.set_status(401)
+            return self.write({"error": {"code": "unauthorized"}})
+        COUNTS["usage_calls"] += 1
+        self.write(
+            {
+                "tier": "standard",
+                "caller": claims.get("preferred_username"),
+                "day": {"limit": 5000000, "used": 1250000, "resets": "2026-12-28T05:00:00Z"},
+                "month": {"limit": 100000000, "used": None, "resets": "2027-01-01T05:00:00Z"},
+                "note": "Made-up figures from the fake gateway",
+                "as_of": "2026-12-27T15:00:00Z",
+            }
+        )
+
+
 class TestControl(web.RequestHandler):
     def get(self):
         self.write(COUNTS)
@@ -193,6 +221,7 @@ def main() -> int:
             (r"/([^/]+)/oauth2/v2.0/authorize", Authorize),
             (r"/([^/]+)/oauth2/v2.0/token", Token),
             (r"/_test/(?:state|graph)", TestControl),
+            (r"/usage/me", UsageMe),
         ]
     )
     app.listen(args.port, address="127.0.0.1")
