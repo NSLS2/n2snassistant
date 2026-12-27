@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -894,6 +895,8 @@ class FakeGateway(BaseHTTPRequestHandler):
     reply = (200, {"Content-Type": "application/json"}, json.dumps(USAGE).encode())
     seen: list = []
 
+    trickle = 0.0
+
     def do_GET(self):
         type(self).seen.append((self.path, dict(self.headers)))
         status, headers, body = type(self).reply
@@ -902,7 +905,12 @@ class FakeGateway(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if not self.trickle:
+            return self.wfile.write(body)
+        for i in range(len(body)):
+            self.wfile.write(body[i : i + 1])
+            self.wfile.flush()
+            time.sleep(self.trickle)
 
     def log_message(self, *args):
         pass
@@ -912,6 +920,8 @@ class FakeGateway(BaseHTTPRequestHandler):
 def gateway():
     handler = type("Gateway", (FakeGateway,), {"seen": []})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    # A slow answer is not waited for at the end of the test.
+    server.daemon_threads, server.block_on_close = True, False
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     handler.url = f"http://127.0.0.1:{server.server_port}/usage/me"
@@ -1056,3 +1066,25 @@ def test_the_usage_address_cannot_be_set_twice(signed_in, gateway, tmp_path):
     )
     assert reply == {"ok": False, "error": "already_configured"}
     assert signed_in.usage.url == gateway.url
+
+
+def test_a_slow_answer_is_given_up_after_the_timeout_in_all(signed_in, gateway):
+    """Each byte arrives well within the per-read timeout, the whole answer
+    does not: the holder must not wait for it."""
+    gateway.trickle = 0.05
+    signed_in.usage.timeout = 1.0
+    started = time.monotonic()
+    reply = signed_in.handle({"op": "usage"})
+    assert time.monotonic() - started < 2
+    assert reply == {"ok": False, "error": "unavailable", "detail": "timeout"}
+
+
+@pytest.mark.parametrize("again", ["logout", "signin"])
+def test_a_new_session_does_not_see_the_last_ones_usage(signed_in, gateway, again):
+    assert signed_in.handle({"op": "usage"})["ok"]
+    gateway.reply = (403, {}, json.dumps({"error": {"code": "key_blocked"}}).encode())
+    if again == "logout":
+        signed_in.handle({"op": "logout"})
+    _sign_in(signed_in)
+    assert signed_in.handle({"op": "usage"}) == {"ok": False, "error": "blocked"}
+    assert len(gateway.seen) == 2

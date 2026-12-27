@@ -460,8 +460,10 @@ with the user's own gateway token (the `signin_api` token, as a Bearer token,
 no API key). The gateway answers only about the token's owner. The holder
 returns only the agreed fields (tier, the day's and the month's limit, used and
 reset time, note, as_of), never the token or the body of an error, and keeps an
-answer a minute: the gateway allows a few calls a minute per caller, and the
-sandbox's plugin counts against the same caller. Without `usage_url` (the
+answer a minute (forgotten at a sign-out or a new sign-in): the gateway allows a
+few calls a minute per caller, and the sandbox's plugin counts against the same
+caller. It waits at most 5 s for the whole answer, so a slow gateway cannot hold
+up a sign-in queued behind it. Without `usage_url` (the
 default), with the server stopped, or with a server older than this feature,
 there is no section. Not signed in, it says to sign in; a 429 or any other
 answer that is not the figures says "Usage not available right now"; a caller

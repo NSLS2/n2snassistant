@@ -45,9 +45,10 @@ the `usage` op asks it with the signin_api access token as a Bearer token and
 returns only the agreed figures (tier, today's and this month's tokens and
 limits, their reset times, a note, as_of): never the token, nor the body of an
 error. That address is the only other one contacted, fixed at configure time
-like the authority. An answer is kept USAGE_CACHE seconds (the gateway limits
-calls per caller, and the sandbox's plugin counts against the same caller), and
-one call waits at most USAGE_TIMEOUT seconds, so a slow gateway cannot hold up
+like the authority. An answer is kept USAGE_CACHE seconds, until a sign-out or a new
+sign-in (the gateway limits calls per caller, and the sandbox's plugin counts
+against the same caller), and one call waits at most USAGE_TIMEOUT seconds in
+all (the request runs in a thread of its own), so a slow gateway cannot hold up
 a sign-in behind it.
 
 Connections (optional: GitHub, Slack). A GitHub App's user token needs the
@@ -81,6 +82,7 @@ import secrets
 import select
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -336,6 +338,18 @@ class GatewayUsage:
         self._opener = urllib.request.build_opener(_NoRedirect)
 
     def get(self, access_token: str) -> dict:
+        # urllib's timeout is per socket read: a gateway that sends its answer
+        # a byte at a time would hold the holder (and every sign-in behind it)
+        # far longer. The call runs aside and is given up after `timeout` in all.
+        reply: dict = {}
+        worker = threading.Thread(target=lambda: reply.update(self._get(access_token)), daemon=True)
+        worker.start()
+        worker.join(self.timeout)
+        if worker.is_alive() or not reply:
+            return {"ok": False, "error": "unavailable", "detail": "timeout"}
+        return reply
+
+    def _get(self, access_token: str) -> dict:
         req = urllib.request.Request(  # noqa: S310 (scheme checked in __init__)
             self.url,
             headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
@@ -623,6 +637,7 @@ class Holder:
             return {"ok": False, "error": "no_refresh_token"}
         self._refresh_token = result["refresh_token"]
         self.account = account
+        self._usage_cache = None
         self._store_access(self.signin_api, result)
         # The other APIs come from the refresh token.
         self._refresh_all(force=False, only_missing=True)
@@ -833,6 +848,7 @@ class Holder:
     def _logout(self) -> None:
         self._refresh_token = None
         self.account = None
+        self._usage_cache = None
         self._pending = {}
         self._forget_tokens()
 
