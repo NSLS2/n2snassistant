@@ -390,6 +390,36 @@ Server page's **Start**), changes its label to "Starting OpenCode…" and
 says so in a status line; Back to the page restores it. Without the script the
 forms work the same.
 
+### The app window's pages
+
+An installed app (a PWA) opens the same pages in `APP_TEMPLATE`
+(`router/pages.py`), built in and the same for every site: a slim bar with
+Home, Connections and Server, one column, and no site header, footer or sidebar.
+They are at `/_assistant/app/` (a compact start page), `/_assistant/app/connections`
+and `/_assistant/app/server`, and so are their forms (`.../<provider>/connect`,
+`renew`, `disconnect`, `.../server`, `.../project`). They are the same handlers
+as the normal pages: a request below `/_assistant/app/` is in "app mode", the
+page goes into `APP_TEMPLATE`, every link and form action that has an app
+version (`app_path`) and every redirect stays under `/_assistant/app/`, and a
+provider's sign-in comes back to the app page (the state cookie records it).
+Sign-in, **Open the assistant** and the callbacks keep their paths. Nothing is
+added to the page for a site: the help text that the site template has in its
+sidebar is not shown.
+
+The colours follow the OpenCode theme. A link with `?scheme=light` or
+`?scheme=dark` (the assistant-info plugin adds it when it opens a page) sets the
+`assistant-scheme` cookie (`HttpOnly`, 30 days, path `/`), and the page is
+written with `data-scheme` and a matching `theme-color` (the window's title
+bar). Any other value, such as `?scheme=system`, removes the cookie, and the
+page follows the system's `prefers-color-scheme`.
+
+On a normal page that has an app version (`/`, `/_assistant/server` and
+`/_assistant/connections`, a GET that worked), the router adds a small script to
+`%%SCRIPT%%`: in an installed app window (`display-mode: standalone`,
+`minimal-ui` or `window-controls-overlay`) it moves to the app version. A
+browser tab is left alone. A site template needs nothing for this beyond the
+`%%SCRIPT%%` marker it has already.
+
 ### The Server page
 
 `/_assistant/server` shows the signed-in user's own assistant server (the named

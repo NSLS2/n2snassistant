@@ -625,6 +625,8 @@ def test_router_pages_cannot_be_framed():
     shown = {}
     handler = SimpleNamespace(
         callback_page=False,
+        app_mode=False,
+        request=SimpleNamespace(path="/x", method="GET"),
         conf=SimpleNamespace(page_template=DEFAULT_TEMPLATE),
         set_status=lambda s: None,
         set_header=lambda k, v: shown.__setitem__(k, v),
@@ -639,7 +641,9 @@ def test_router_pages_cannot_be_framed():
 @pytest.mark.parametrize("cls", [Landing, OpenCode])
 async def test_only_sw_js_may_become_a_service_worker(cls):
     handler = object.__new__(cls)
-    handler.request = SimpleNamespace(method="GET", uri="/", headers={"Service-Worker": "script"})
+    handler.request = SimpleNamespace(
+        method="GET", path="/", uri="/", headers={"Service-Worker": "script"}
+    )
     handler.hub_auth = SimpleNamespace(get_user=lambda h, sync=True: asyncio.sleep(0))
     with pytest.raises(web.HTTPError) as e:
         await cls.prepare(handler)
@@ -723,6 +727,7 @@ async def test_a_control_takes_a_form_post_only():
     handler = object.__new__(ServerPage)
     handler.request = SimpleNamespace(
         method="POST",
+        path="/_assistant/server",
         uri="/_assistant/server",
         headers={"Content-Type": "application/csp-report", "Sec-Fetch-Site": "same-origin"},
     )
@@ -749,6 +754,8 @@ def test_a_callback_page_has_an_opaque_origin(callback, sandboxed):
     shown = {}
     handler = SimpleNamespace(
         callback_page=callback.callback_page,
+        app_mode=False,
+        request=SimpleNamespace(path="/x", method="GET"),
         conf=SimpleNamespace(page_template=DEFAULT_TEMPLATE),
         set_status=lambda s: None,
         set_header=lambda k, v: shown.__setitem__(k, v),
@@ -775,7 +782,8 @@ async def test_the_hub_is_asked_about_a_token_without_blocking(cls):
 
     handler = SimpleNamespace(
         hub_auth=SimpleNamespace(get_user=get_user),
-        request=SimpleNamespace(method="GET", uri="/", headers={}),
+        request=SimpleNamespace(method="GET", path="/", uri="/", headers={}),
+        app_mode=False,
         form_posts_only=True,
     )
     await cls.prepare(handler)
@@ -787,6 +795,7 @@ async def test_a_cookie_request_that_changes_something_is_checked_here_too():
     handler = object.__new__(ServerPage)
     handler.request = SimpleNamespace(
         method="POST",
+        path="/_assistant/server",
         uri="/_assistant/server",
         headers={
             "Sec-Fetch-Site": "same-site",
@@ -817,7 +826,7 @@ def test_a_forged_log_line_stays_on_one_line(caplog):
 
 async def test_a_long_url_is_not_kept_for_a_signed_out_user():
     handler = object.__new__(ServerPage)
-    handler.request = SimpleNamespace(method="GET", uri="/" + "x" * 3000, headers={})
+    handler.request = SimpleNamespace(method="GET", path="/x", uri="/" + "x" * 3000, headers={})
     handler.hub_auth = SimpleNamespace(get_user=lambda h, sync=True: asyncio.sleep(0))
     with pytest.raises(web.HTTPError) as e:
         await Base.prepare(handler)
