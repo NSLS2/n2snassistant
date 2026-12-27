@@ -210,3 +210,19 @@ def test_the_app_template_draws_the_brand_icons_of_the_connection_panels():
 def test_the_status_table_and_the_profile_row_fit_a_phone(template):
     assert "@media (max-width: 36em)" in template and "table.status tr" in template
     assert "flex-wrap: wrap" in template and "max-width: 22em" in template
+
+
+@pytest.mark.parametrize(
+    ("path", "app"),
+    [
+        ("/_assistant/app", True),
+        ("/_assistant/app/", True),
+        ("/_assistant/app/server", True),
+        ("/_assistant/apple", False),
+        ("/_assistant/server", False),
+        ("/", False),
+    ],
+)
+def test_the_app_root_is_app_mode_with_or_without_the_trailing_slash(path, app):
+    handler = SimpleNamespace(request=SimpleNamespace(path=path))
+    assert Base.app_mode.fget(handler) is app

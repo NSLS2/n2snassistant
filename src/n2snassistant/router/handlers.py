@@ -245,7 +245,10 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
     @property
     def app_mode(self) -> bool:
         """The app window's pages: under APP_PREFIX, or a callback that began there."""
-        return self.request.path.startswith(APP_PREFIX + "/") or getattr(self, "_app", False)
+        path = self.request.path
+        return (
+            path == APP_PREFIX or path.startswith(APP_PREFIX + "/") or getattr(self, "_app", False)
+        )
 
     @property
     def scheme(self) -> str:
