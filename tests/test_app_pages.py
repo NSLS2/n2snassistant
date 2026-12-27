@@ -106,7 +106,9 @@ def test_the_compact_start_page_has_no_profile_help_and_no_links_the_bar_has():
 def test_only_a_get_of_a_page_with_an_app_version_moves_into_the_app():
     assert set(APP_PAGES) == {"/", "/_assistant/server", "/_assistant/connections"}
     script = app_redirect("/_assistant/connections")
-    assert 'location.replace("/_assistant/app/connections")' in script
+    assert 'location.replace("/_assistant/app/connections" + (scheme' in script
+    assert 'new URLSearchParams(location.search).get("scheme")' in script
+    assert '"?scheme=" + encodeURIComponent(scheme)' in script
     assert "display-mode" in script and "standalone" in script
     assert app_redirect("/_assistant/open") == ""
 
@@ -148,7 +150,7 @@ def test_an_error_page_under_app_keeps_the_user_in_the_app():
 def test_a_normal_page_gets_the_app_window_redirect_only_for_a_get_that_worked():
     handler, out = fake("/_assistant/connections")
     Base.page(handler, "Connections", "<p>x</p>")
-    assert 'location.replace("/_assistant/app/connections")' in out["html"]
+    assert 'location.replace("/_assistant/app/connections"' in out["html"]
     handler, out = fake("/_assistant/connections")
     Base.page(handler, "Connections", "<p>x</p>", 502)
     assert "location.replace" not in out["html"]

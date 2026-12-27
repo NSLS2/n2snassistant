@@ -417,8 +417,9 @@ On a normal page that has an app version (`/`, `/_assistant/server` and
 `/_assistant/connections`, a GET that worked), the router adds a small script to
 `%%SCRIPT%%`: in an installed app window (`display-mode: standalone`,
 `minimal-ui` or `window-controls-overlay`) it moves to the app version. A
-browser tab is left alone. A site template needs nothing for this beyond the
-`%%SCRIPT%%` marker it has already.
+`scheme` parameter in the address goes with it (`?scheme=dark` stays
+`?scheme=dark`); no other parameter does. A browser tab is left alone. A site
+template needs nothing for this beyond the `%%SCRIPT%%` marker it has already.
 
 ### The Server page
 

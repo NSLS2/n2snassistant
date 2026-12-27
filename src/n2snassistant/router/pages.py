@@ -399,12 +399,16 @@ APP_TEMPLATE = (
 """
 )
 
-# In the installed app window, a page that has an app version moves to it.
+# In the installed app window, a page that has an app version moves to it,
+# taking the scheme (only) along: the app page is the one that reads it.
 APP_REDIRECT = """
 <script>
 if (["standalone", "minimal-ui", "window-controls-overlay"].some(function (mode) {
   return matchMedia("(display-mode: " + mode + ")").matches;
-})) { location.replace(%TARGET%); }
+})) {
+  var scheme = new URLSearchParams(location.search).get("scheme");
+  location.replace(%TARGET% + (scheme === null ? "" : "?scheme=" + encodeURIComponent(scheme)));
+}
 </script>
 """
 
