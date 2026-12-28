@@ -350,8 +350,8 @@ def _cost(value) -> dict | None:
         return None
     return {
         "currency": "USD",
-        "day": _number(value.get("day")),
-        "month": _number(value.get("month")),
+        "day": _count(value.get("day")),
+        "month": _count(value.get("month")),
     }
 
 

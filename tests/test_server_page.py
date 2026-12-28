@@ -422,6 +422,8 @@ def test_the_server_page_shows_the_cost_and_says_it_is_approximate():
         "x",
         {"currency": "EUR", "day": 1, "month": 1},
         {"currency": "USD", "day": None, "month": None},
+        {"currency": "USD", "day": None, "month": -0.5},
+        {"currency": "USD", "day": True, "month": "5"},
     ],
 )
 def test_the_server_page_shows_no_cost_row_without_usable_usd_figures(cost):

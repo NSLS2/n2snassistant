@@ -722,12 +722,16 @@ def usage_cost(cost) -> str:
     if not isinstance(cost, dict) or cost.get("currency") != "USD":
         return ""
     number = (int, float)
-    day, month = cost.get("day"), cost.get("month")
-    if not isinstance(day, number) and not isinstance(month, number):
-        return ""
+
+    def usable(n) -> bool:
+        return isinstance(n, number) and not isinstance(n, bool) and n >= 0
 
     def usd(n) -> str:
-        return f"${n:,.2f}" if isinstance(n, number) and n >= 0 else "not known"
+        return f"${n:,.2f}" if usable(n) else "not known"
+
+    day, month = cost.get("day"), cost.get("month")
+    if not usable(day) and not usable(month):
+        return ""
 
     return f"{usd(day)} today, {usd(month)} this month"
 

@@ -1027,7 +1027,7 @@ def test_usage_cost_keeps_only_usd_figures_and_counts(signed_in, gateway):
         ("x", None),
         (
             {"currency": "USD", "day": "1", "month": -0.5, "extra": 1},
-            {"currency": "USD", "day": None, "month": -0.5},
+            {"currency": "USD", "day": None, "month": None},
         ),
     )
     for sent, expected in cases:
