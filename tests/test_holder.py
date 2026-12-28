@@ -882,8 +882,18 @@ def test_a_token_file_that_cannot_be_emptied_does_not_keep_the_dead_session(
 
 USAGE = {
     "tier": "standard",
-    "day": {"limit": 5_000_000, "used": 1_250_000, "resets": "2026-12-28T05:00:00Z"},
-    "month": {"limit": 100_000_000, "used": None, "resets": "2027-01-01T05:00:00Z"},
+    "day": {
+        "limit": 5_000_000,
+        "used": 1_250_000,
+        "quota_used": 1_250_000,
+        "resets": "2026-12-28T05:00:00Z",
+    },
+    "month": {
+        "limit": 100_000_000,
+        "used": None,
+        "quota_used": None,
+        "resets": "2027-01-01T05:00:00Z",
+    },
     "note": "Example note",
     "as_of": "2026-12-27T15:00:00Z",
 }
@@ -978,10 +988,30 @@ def test_usage_keeps_only_the_agreed_fields(signed_in, gateway, tmp_path):
     usage = signed_in.handle({"op": "usage"})["usage"]
     assert set(usage) == {"tier", "day", "month", "note", "as_of"}
     assert usage["tier"] == ("standard[31m" + "x" * 500)[:200]
-    assert usage["day"] == {"limit": 5_000_000, "used": None, "resets": USAGE["day"]["resets"]}
-    assert usage["month"] == {"limit": None, "used": None, "resets": None}
+    assert usage["day"] == {
+        "limit": 5_000_000,
+        "used": None,
+        "quota_used": 1_250_000,
+        "resets": USAGE["day"]["resets"],
+    }
+    assert usage["month"] == {"limit": None, "used": None, "quota_used": None, "resets": None}
     token = (tmp_path / "creds" / "aifapim" / "token").read_text()
     assert token not in json.dumps(signed_in.handle({"op": "status"}))
+
+
+def test_usage_quota_used_falls_back_to_used_only_when_the_gateway_sends_none(signed_in, gateway):
+    day = {"limit": 100, "used": 5000, "resets": None}
+    for sent, expected in (
+        ({}, 5000),
+        ({"quota_used": 40}, 40),
+        ({"quota_used": None}, None),
+        ({"quota_used": -1.0e999}, None),
+        ({"quota_used": "9"}, None),
+    ):
+        signed_in._usage_cache = None
+        gateway.reply = (200, {}, json.dumps({**USAGE, "day": {**day, **sent}}).encode())
+        got = signed_in.handle({"op": "usage"})["usage"]["day"]
+        assert got["quota_used"] == expected and got["used"] == 5000
 
 
 def test_usage_without_an_address_is_not_configured(holder):
@@ -1110,5 +1140,6 @@ def test_numbers_that_cannot_be_shown_are_dropped(signed_in, gateway):
     )
     gateway.reply = (200, {}, body)
     usage = signed_in.handle({"op": "usage"})["usage"]
-    assert usage["day"] == {"limit": None, "used": None, "resets": None}
-    assert usage["month"] == {"limit": None, "used": None, "resets": None}
+    empty = {"limit": None, "used": None, "quota_used": None, "resets": None}
+    assert usage["day"] == empty
+    assert usage["month"] == empty

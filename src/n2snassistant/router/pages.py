@@ -687,8 +687,14 @@ def token_count(n) -> str:
 
 
 def usage_period(period: dict) -> str:
-    """'1.3M of 5M tokens (25%)', and when the count starts again."""
-    used, limit = period.get("used"), period.get("limit")
+    """'1.3M of 5M tokens (25%)', and when the count starts again.
+
+    The figure is `quota_used`, what counts against the limit, or `used` from
+    a server that sends none. `used` also holds Claude cache tokens, so it is
+    only named when it is more than twice that.
+    """
+    all_used, limit = period.get("used"), period.get("limit")
+    used = period["quota_used"] if "quota_used" in period else all_used
     number = (int, float)
     if isinstance(used, number) and isinstance(limit, number) and limit > 0:
         text = f"{token_count(used)} of {token_count(limit)} tokens ({used / limit:.0%})"
@@ -698,6 +704,13 @@ def usage_period(period: dict) -> str:
         text = f"Not counted yet, of {token_count(limit)} tokens"
     else:
         text = "Not known"
+    if (
+        "quota_used" in period
+        and isinstance(used, number)
+        and isinstance(all_used, number)
+        and all_used > 2 * used
+    ):
+        text += f"<br><small>{token_count(all_used)} processed, cache included</small>"
     resets = eastern(period.get("resets")) if period.get("resets") else ""
     if resets:
         text += f"<br><small>Starts again {resets}</small>"

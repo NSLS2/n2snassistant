@@ -377,6 +377,34 @@ def test_the_server_page_shows_the_ai_gateway_usage():
     assert "<th>As of</th><td>2026-12-27 10:00 EST</td>" in html
 
 
+def test_the_usage_figure_is_quota_used_and_a_far_larger_used_is_named():
+    usage = {**USAGE, "day": {"limit": 100, "used": 10_000, "quota_used": 3, "resets": None}}
+    html = usage_part(server_page("running", SERVER, NOW, usage={"ok": True, "usage": usage}))
+    assert (
+        "<th>Today</th><td>3 of 100 tokens (3%)<br><small>10k processed, cache included</small>"
+        in html
+    )
+
+
+def test_the_usage_figure_is_used_when_there_is_no_quota_used_and_none_when_it_is_null():
+    day = {"limit": 100, "used": 10_000, "resets": None}
+    html = usage_part(
+        server_page("running", SERVER, NOW, usage={"ok": True, "usage": {**USAGE, "day": day}})
+    )
+    assert "<th>Today</th><td>10k of 100 tokens (10000%)</td>" in html
+    day["quota_used"] = None
+    html = usage_part(
+        server_page("running", SERVER, NOW, usage={"ok": True, "usage": {**USAGE, "day": day}})
+    )
+    assert "<th>Today</th><td>Not counted yet, of 100 tokens</td>" in html
+
+
+def test_a_used_up_to_twice_quota_used_names_no_processed_figure():
+    usage = {**USAGE, "day": {"limit": 100, "used": 20, "quota_used": 10, "resets": None}}
+    html = usage_part(server_page("running", SERVER, NOW, usage={"ok": True, "usage": usage}))
+    assert "processed" not in html
+
+
 def test_usage_not_counted_yet_and_text_from_the_gateway_is_escaped():
     usage = {
         **USAGE,
