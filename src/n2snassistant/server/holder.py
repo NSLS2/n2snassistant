@@ -28,6 +28,8 @@ descriptor. Messages are JSON objects, one per line, request then reply:
                                                   -> {"ok": true, "login": ...} or {"ok": false}
     {"op": "connect_refresh", "provider": ...}    -> {"ok": true} (renew now) or {"ok": false}
     {"op": "connect_logout", "provider": ...}     -> {"ok": true}
+    {"op": "usage"}                               -> {"ok": true, "usage": {...}}
+                                                  or {"ok": false, "error": ...}
 
 Between requests the holder refreshes tokens whose remaining life is below
 `min_ttl` seconds, every `refresh_interval` seconds, and exits when the parent
@@ -35,7 +37,19 @@ closes the socket (so nothing outlives the Jupyter server).
 
 Entra. Authorization code with PKCE (S256) for a public client, then refresh
 token grants for each API scope, as n2c-token does with MSAL. Only the token
-endpoint of the configured authority is ever contacted. Redirects are refused.
+endpoint of the configured authority is ever contacted for Entra. Redirects are
+refused.
+
+Usage (optional). With `usage_url` configured (the AI gateway's `/usage/me`),
+the `usage` op asks it with the signin_api access token as a Bearer token and
+returns only the agreed figures (tier, today's and this month's tokens and
+limits, their reset times, a note, as_of): never the token, nor the body of an
+error. That address is the only other one contacted, fixed at configure time
+like the authority. An answer is kept USAGE_CACHE seconds, until a sign-out or a new
+sign-in (the gateway limits calls per caller, and the sandbox's plugin counts
+against the same caller), and one call waits at most USAGE_TIMEOUT seconds in
+all (the request runs in a thread of its own), so a slow gateway cannot hold up
+a sign-in behind it.
 
 Connections (optional: GitHub, Slack). A GitHub App's user token needs the
 app's client secret to redeem the code and to refresh, Slack may want its own
@@ -62,12 +76,14 @@ import base64
 import ctypes
 import hashlib
 import json
+import math
 import os
 import resource
 import secrets
 import select
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -95,6 +111,10 @@ DEAD_DIRECT = {"invalid_grant", "interaction_required", "unexpected_token", "wro
 GRAPH_AUDIENCES = ("https://graph.microsoft.com", "00000003-0000-0000-c000-000000000000")
 # Scopes Entra adds to every Graph token next to the ones that were asked for.
 OIDC_IN_TOKEN = {"openid", "profile", "email"}
+USAGE_TIMEOUT = 5.0
+USAGE_CACHE = 60.0
+USAGE_MAX_BODY = 64 * 1024
+USAGE_MAX_TEXT = 200
 
 
 def harden_process() -> None:
@@ -285,6 +305,102 @@ class Broker:
         return self._post(provider, "revoke", {"access_token": access_token})
 
 
+def _text(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return "".join(c for c in value if c.isprintable())[:USAGE_MAX_TEXT]
+
+
+def _number(value) -> int | float | None:
+    # json.loads accepts NaN, Infinity and integers no float can hold; the
+    # Server page divides these, so only finite numbers a float can hold pass.
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:
+        return None
+
+
+def _period(value) -> dict:
+    value = value if isinstance(value, dict) else {}
+    return {
+        "limit": _number(value.get("limit")),
+        "used": _number(value.get("used")),
+        "resets": _text(value.get("resets")),
+    }
+
+
+class GatewayUsage:
+    """The gateway's usage address, asked about the token's own owner."""
+
+    def __init__(self, url: str, timeout: float = USAGE_TIMEOUT):
+        parsed = urllib.parse.urlparse(url)
+        loopback = parsed.hostname in ("127.0.0.1", "localhost", "::1")
+        if parsed.scheme != "https" and not (parsed.scheme == "http" and loopback):
+            raise ValueError(f"usage_url must be https (got {url!r})")
+        self.url = url
+        self.timeout = timeout
+        self._opener = urllib.request.build_opener(_NoRedirect)
+        self._worker: threading.Thread | None = None
+
+    def get(self, access_token: str) -> dict:
+        # urllib's timeout is per socket read: a gateway that sends its answer
+        # a byte at a time would hold the holder (and every sign-in behind it)
+        # far longer. The call runs aside and is given up after `timeout` in all.
+        # One that was given up may still be reading: no second one starts
+        # until it ends, so they cannot pile up.
+        if self._worker is not None and self._worker.is_alive():
+            return {"ok": False, "error": "unavailable", "detail": "busy"}
+        reply: dict = {}
+        self._worker = threading.Thread(
+            target=lambda: reply.update(self._get(access_token)), daemon=True
+        )
+        self._worker.start()
+        self._worker.join(self.timeout)
+        if self._worker.is_alive() or not reply:
+            return {"ok": False, "error": "unavailable", "detail": "timeout"}
+        return reply
+
+    def _get(self, access_token: str) -> dict:
+        req = urllib.request.Request(  # noqa: S310 (scheme checked in __init__)
+            self.url,
+            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+        )
+        try:
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                status, body = resp.status, resp.read(USAGE_MAX_BODY)
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                return {"ok": False, "error": "rate_limited"}
+            if e.code == 403:
+                try:
+                    err = json.loads(e.read(USAGE_MAX_BODY)).get("error")
+                except (ValueError, AttributeError):
+                    err = None
+                if isinstance(err, dict) and err.get("code") == "key_blocked":
+                    return {"ok": False, "error": "blocked"}
+            return {"ok": False, "error": "unavailable", "status": e.code}
+        except (urllib.error.URLError, OSError) as e:
+            return {"ok": False, "error": "unavailable", "detail": type(e).__name__}
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        if status != 200 or not isinstance(data, dict):
+            return {"ok": False, "error": "unavailable", "status": status}
+        return {
+            "ok": True,
+            "usage": {
+                "tier": _text(data.get("tier")),
+                "day": _period(data.get("day")),
+                "month": _period(data.get("month")),
+                "note": _text(data.get("note")),
+                "as_of": _text(data.get("as_of")),
+            },
+        }
+
+
 class Connection:
     """The state of one provider: tokens in memory, the pending connects."""
 
@@ -391,6 +507,9 @@ class Holder:
         # Connections (optional): configured when `configure` carries "connections".
         self.broker: Broker | None = None
         self.conns: dict[str, Connection] = {}
+        self.usage: GatewayUsage | None = None
+        # (when, reply) of the last usage call
+        self._usage_cache: tuple[float, dict] | None = None
 
     # -- protocol -----------------------------------------------------------
 
@@ -423,6 +542,8 @@ class Holder:
                 if req.get("provider") not in self.conns:
                     return {"ok": False, "error": "unknown_provider"}
                 return getattr(self, "_" + op)(req["provider"], req)
+            if op == "usage":
+                return self._usage()
             return {"ok": False, "error": "unknown_op", "detail": str(op)}
         except EntraError as e:
             self.last_error = {"error": e.error, "detail": e.description, "at": self._now()}
@@ -448,6 +569,10 @@ class Holder:
         connections = req.get("connections") or {}
         providers = connections.get("providers") or {}
         try:
+            usage = GatewayUsage(req["usage_url"]) if req.get("usage_url") else None
+        except ValueError as e:
+            return {"ok": False, "error": "bad_usage_url", "detail": str(e)}
+        try:
             store = TokenStore(req["creds_dir"], [*scopes, *providers])
         except OSError as e:
             # The per-job directory the site provides is missing or not ours
@@ -460,6 +585,7 @@ class Holder:
             }
         self.entra = self._entra_factory(authority, client_id)
         self.store = store
+        self.usage = usage
         self.scopes = scopes
         self.signin_api = signin_api
         self.redirect_uri = req["redirect_uri"]
@@ -524,6 +650,7 @@ class Holder:
             return {"ok": False, "error": "no_refresh_token"}
         self._refresh_token = result["refresh_token"]
         self.account = account
+        self._usage_cache = None
         self._store_access(self.signin_api, result)
         # The other APIs come from the refresh token.
         self._refresh_all(force=False, only_missing=True)
@@ -554,6 +681,18 @@ class Holder:
                 for name, c in self.conns.items()
             }
         return out
+
+    def _usage(self) -> dict:
+        if self.usage is None:
+            return {"ok": False, "error": "not_configured"}
+        token = self.tokens.get(self.signin_api)
+        if self._refresh_token is None or not token or token["expires_at"] <= self._now():
+            return {"ok": False, "error": "not_signed_in"}
+        if self._usage_cache and self._now() - self._usage_cache[0] < USAGE_CACHE:
+            return self._usage_cache[1]
+        reply = self.usage.get(token["access"])
+        self._usage_cache = (self._now(), reply)
+        return reply
 
     # -- connections ----------------------------------------------------------
 
@@ -722,6 +861,7 @@ class Holder:
     def _logout(self) -> None:
         self._refresh_token = None
         self.account = None
+        self._usage_cache = None
         self._pending = {}
         self._forget_tokens()
 
@@ -766,7 +906,7 @@ class Holder:
             # whether or not the file can be written.
             self._refresh_token = result["refresh_token"]
         path = self.store.write(name, token)
-        self.tokens[name] = {"expires_at": expires_at, "path": path}
+        self.tokens[name] = {"expires_at": expires_at, "path": path, "access": token}
 
     def _refresh_all(self, force: bool, only_missing: bool = False) -> None:
         if self._refresh_token is None:

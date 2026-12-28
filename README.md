@@ -62,7 +62,7 @@ flowchart TB
 
   subgraph NODE["Compute node: one batch job, as the user"]
     jsrv["User's Jupyter server"]
-    ext["<b>n2snassistant.server</b><br/>/opencode/ proxy, adds Basic auth<br/>/assistant/auth/*, /assistant/status"]
+    ext["<b>n2snassistant.server</b><br/>/opencode/ proxy, adds Basic auth<br/>/assistant/auth/*, /assistant/status, /assistant/usage"]
     holder["token holder<br/>child process, not dumpable<br/>refresh token in memory only"]
     creds[("/run/.../&lt;uid&gt;/&lt;job&gt;/creds/&lt;api&gt;/token<br/>1 h, rewritten in place")]
     subgraph SBX["bwopencode2 --serve-headless"]
@@ -192,7 +192,8 @@ sequenceDiagram
   next server. An agent run interrupted by the job's end is not resumed.
 - The extension's endpoints under the user's server: `/opencode/...` (the
   proxied web UI), `/assistant/auth/start`, `/assistant/auth/finish`,
-  `/assistant/auth/logout` and `/assistant/status` (JSON, for the router).
+  `/assistant/auth/logout`, `/assistant/status` and `/assistant/usage` (JSON,
+  for the router).
   The router's own: `/_assistant/oauth_callback` (Hub OAuth),
   `/_assistant/callback` (Entra), `/_assistant/status`, `/_assistant/logout`
   (a GET asks, the sign-out is a same-origin POST), `/_assistant/health`.
@@ -448,6 +449,27 @@ OpenCode 2.5.1 marks experimental). One that cannot be read shows as
 shows an older version than the router's started before an update and needs a
 restart. `/_assistant/health` names the router's version too
 (`{"status": "ok", "version": "..."}`), and the router logs it at start.
+
+Under **AI gateway** it shows the user's quota tier and today's and this
+month's tokens against their limits (for example "1.2M of 5M tokens (25%)"),
+when each count starts again (US Eastern time), and the gateway's note. The
+router holds no gateway token, so it asks the user's own running server
+(`GET /assistant/usage`, with the user's Hub token, after
+`/assistant/status`: both wait for the server's token holder, which answers one
+request at a time), whose token holder asks the gateway's `GET /usage/me`
+with the user's own gateway token (the `signin_api` token, as a Bearer token,
+no API key). The gateway answers only about the token's owner. The holder
+returns only the agreed fields (tier, the day's and the month's limit, used and
+reset time, note, as_of), never the token or the body of an error, and keeps an
+answer a minute (forgotten at a sign-out or a new sign-in): the gateway allows a
+few calls a minute per caller, and the sandbox's plugin counts against the same
+caller. It waits at most 5 s for the whole answer, so a slow gateway cannot hold
+up a sign-in queued behind it, and starts no new request while one it gave up on
+is still being answered. Without `usage_url` (the
+default), with the server stopped, or with a server older than this feature,
+there is no section. Not signed in, it says to sign in; a 429 or any other
+answer that is not the figures says "Usage not available right now"; a caller
+the gateway blocks (a JSON 403 with `key_blocked`) is told so.
 
 The version comes from the installed package's metadata
 (`importlib.metadata`), so a release changes only `version` in
@@ -829,6 +851,11 @@ To let users pick an OpenCode version (see The OpenCode version), set
 directory per version (for example `/opt/example/opencode2/2.6.0`), each an
 npm project with `@opencode/cli`. Empty, the default, turns the setting off.
 The launcher must know `--opencode2-dir` and accept the same directory.
+
+To show the AI gateway usage on the Server page, set `usage_url` to the
+gateway's usage address (for example `https://gateway.example.org/usage/me`).
+It must be https; redirects are refused, and like the authority it is fixed
+when the token holder starts.
 
 Learned from the first deployment, for the single-user server's environment:
 

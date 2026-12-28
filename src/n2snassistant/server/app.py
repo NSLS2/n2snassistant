@@ -12,6 +12,7 @@ servers read), for example:
     c.AssistantServerExtension.redirect_uri = "https://assistant.example.org/_assistant/callback"
     c.AssistantServerExtension.creds_dir = "/run/example/{uid}/{job}/creds"
     c.AssistantServerExtension.user_domains = ["example.org"]
+    c.AssistantServerExtension.usage_url = "https://gateway.example.org/usage/me"
 
 The sign-in is off until `client_id` is set; OpenCode then relies on whatever
 its managed configuration provides (an API key).
@@ -40,6 +41,7 @@ from .auth import (
     ConnectionHandler,
     ProjectHandler,
     StatusHandler,
+    UsageHandler,
 )
 from .holder import proxy_shown
 from .holder_client import TokenHolderClient
@@ -99,6 +101,11 @@ class AssistantServerExtension(ExtensionApp):
         config=True
     )
     refresh_interval = Int(15 * 60, help="Seconds between refresh passes.").tag(config=True)
+    usage_url = Unicode(
+        "",
+        help="The AI gateway's usage address (https://<gateway>/usage/me), asked with the "
+        "signin_api token for the Server page. Empty: no usage is shown.",
+    ).tag(config=True)
 
     # -- GitHub ---------------------------------------------------------------
     github_client_id = Unicode(
@@ -331,6 +338,7 @@ class AssistantServerExtension(ExtensionApp):
                 "refresh_interval": self.refresh_interval,
                 "verify_claim": self.verify_claim,
                 "user_domains": list(self.user_domains),
+                "usage_url": self.usage_url,
             }
             providers = {}
             parsed = urllib.parse.urlparse(self.redirect_uri)
@@ -404,6 +412,7 @@ class AssistantServerExtension(ExtensionApp):
                     api,
                 ),
                 ("/assistant/status", StatusHandler, api),
+                ("/assistant/usage", UsageHandler, api),
                 ("/assistant/project", ProjectHandler, api),
             ]
         )

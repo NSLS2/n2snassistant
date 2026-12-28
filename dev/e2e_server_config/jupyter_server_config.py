@@ -21,6 +21,7 @@ c.AssistantServerExtension.scopes = {
     "aifapim": "api://gateway/access_as_user",
     "observability": "api://observability/access_as_user",
 }
+c.AssistantServerExtension.usage_url = "http://127.0.0.1:8600/usage/me"
 c.AssistantServerExtension.redirect_uri = "http://127.0.0.1:8700/_assistant/callback"
 c.AssistantServerExtension.github_client_id = "fake-gh-client"
 c.AssistantServerExtension.github_url = "http://127.0.0.1:8610"

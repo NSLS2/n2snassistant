@@ -6,7 +6,9 @@ import json
 import os
 import socket
 import threading
+import time
 import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -874,3 +876,239 @@ def test_a_token_file_that_cannot_be_emptied_does_not_keep_the_dead_session(
     holder.entra.fail_refresh_with = None
     _sign_in(holder)
     assert all((tmp_path / "creds" / n / "token").read_text() for n in ("aifapim", "observability"))
+
+
+# -- usage ------------------------------------------------------------------
+
+USAGE = {
+    "tier": "standard",
+    "day": {"limit": 5_000_000, "used": 1_250_000, "resets": "2026-12-28T05:00:00Z"},
+    "month": {"limit": 100_000_000, "used": None, "resets": "2027-01-01T05:00:00Z"},
+    "note": "Example note",
+    "as_of": "2026-12-27T15:00:00Z",
+}
+
+
+class FakeGateway(BaseHTTPRequestHandler):
+    """Answers with the class's `reply`: (status, headers, body)."""
+
+    reply = (200, {"Content-Type": "application/json"}, json.dumps(USAGE).encode())
+    seen: list = []
+
+    trickle = 0.0
+
+    def do_GET(self):
+        type(self).seen.append((self.path, dict(self.headers)))
+        status, headers, body = type(self).reply
+        self.send_response(status)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if not self.trickle:
+            return self.wfile.write(body)
+        for i in range(len(body)):
+            self.wfile.write(body[i : i + 1])
+            self.wfile.flush()
+            time.sleep(self.trickle)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def gateway():
+    handler = type("Gateway", (FakeGateway,), {"seen": []})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    # A slow answer is not waited for at the end of the test.
+    server.daemon_threads, server.block_on_close = True, False
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    handler.url = f"http://127.0.0.1:{server.server_port}/usage/me"
+    yield handler
+    server.shutdown()
+    server.server_close()
+
+
+def _usage_holder(tmp_path, clock, usage_url):
+    h = Holder(entra_factory=FakeEntra, now=clock)
+    reply = h.handle(
+        {
+            "op": "configure",
+            "client_id": "client-1",
+            "authority": "https://login.example/tenant",
+            "scopes": {"aifapim": "api://gw/access_as_user"},
+            "redirect_uri": "https://assistant.example/_assistant/callback",
+            "creds_dir": str(tmp_path / "creds"),
+            "user_domains": ["example.org"],
+            "usage_url": usage_url,
+        }
+    )
+    return h, reply
+
+
+@pytest.fixture
+def signed_in(tmp_path, clock, gateway):
+    h, reply = _usage_holder(tmp_path, clock, gateway.url)
+    assert reply == {"ok": True}
+    _sign_in(h)
+    return h
+
+
+def test_usage_sends_the_gateway_token_as_bearer_to_the_configured_address(
+    signed_in, gateway, tmp_path
+):
+    reply = signed_in.handle({"op": "usage"})
+    assert reply == {"ok": True, "usage": USAGE}
+    ((path, headers),) = gateway.seen
+    token = (tmp_path / "creds" / "aifapim" / "token").read_text()
+    assert path == "/usage/me" and headers["Authorization"] == f"Bearer {token}"
+    assert "x-api-key" not in {k.lower() for k in headers}
+
+
+def test_usage_keeps_only_the_agreed_fields(signed_in, gateway, tmp_path):
+    extra = {
+        **USAGE,
+        "caller": "jdoe@example.org",
+        "tier": "standard\x1b[31m" + "x" * 500,
+        "day": {**USAGE["day"], "used": True, "extra": 1},
+        "month": "not a period",
+    }
+    gateway.reply = (200, {}, json.dumps(extra).encode())
+    usage = signed_in.handle({"op": "usage"})["usage"]
+    assert set(usage) == {"tier", "day", "month", "note", "as_of"}
+    assert usage["tier"] == ("standard[31m" + "x" * 500)[:200]
+    assert usage["day"] == {"limit": 5_000_000, "used": None, "resets": USAGE["day"]["resets"]}
+    assert usage["month"] == {"limit": None, "used": None, "resets": None}
+    token = (tmp_path / "creds" / "aifapim" / "token").read_text()
+    assert token not in json.dumps(signed_in.handle({"op": "status"}))
+
+
+def test_usage_without_an_address_is_not_configured(holder):
+    _sign_in(holder)
+    assert holder.handle({"op": "usage"}) == {"ok": False, "error": "not_configured"}
+
+
+def test_usage_needs_a_sign_in(tmp_path, clock, gateway):
+    h, _ = _usage_holder(tmp_path, clock, gateway.url)
+    assert h.handle({"op": "usage"}) == {"ok": False, "error": "not_signed_in"}
+    _sign_in(h)
+    h.handle({"op": "logout"})
+    assert h.handle({"op": "usage"}) == {"ok": False, "error": "not_signed_in"}
+    assert gateway.seen == []
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ((429, {"Retry-After": "30"}, b"{}"), {"ok": False, "error": "rate_limited"}),
+        (
+            (403, {}, json.dumps({"error": {"code": "key_blocked", "message": "m"}}).encode()),
+            {"ok": False, "error": "blocked"},
+        ),
+        (
+            (403, {"Content-Type": "text/html"}, b"<html>The request is blocked.</html>"),
+            {"ok": False, "error": "unavailable", "status": 403},
+        ),
+        (
+            (404, {}, b'{"error": "secret detail"}'),
+            {"ok": False, "error": "unavailable", "status": 404},
+        ),
+        ((200, {}, b"<html>not json</html>"), {"ok": False, "error": "unavailable", "status": 200}),
+        ((200, {}, b"[1, 2]"), {"ok": False, "error": "unavailable", "status": 200}),
+        (
+            (302, {"Location": "https://elsewhere.example.org/"}, b""),
+            {"ok": False, "error": "unavailable", "status": 302},
+        ),
+    ],
+)
+def test_usage_refusals_say_what_without_the_body(signed_in, gateway, reply, expected):
+    gateway.reply = reply
+    assert signed_in.handle({"op": "usage"}) == expected
+    assert len(gateway.seen) == 1
+
+
+def test_usage_is_kept_a_minute(signed_in, gateway, clock):
+    assert signed_in.handle({"op": "usage"})["ok"]
+    gateway.reply = (429, {}, b"{}")
+    clock.t += 59
+    assert signed_in.handle({"op": "usage"})["ok"] and len(gateway.seen) == 1
+    clock.t += 2
+    assert signed_in.handle({"op": "usage"}) == {"ok": False, "error": "rate_limited"}
+    assert len(gateway.seen) == 2
+
+
+def test_an_unreachable_gateway_is_unavailable(signed_in):
+    signed_in.usage.url = "http://127.0.0.1:9/usage/me"
+    reply = signed_in.handle({"op": "usage"})
+    assert reply["ok"] is False and reply["error"] == "unavailable"
+
+
+def test_the_usage_address_must_be_https(tmp_path, clock):
+    h, reply = _usage_holder(tmp_path, clock, "http://gateway.example.org/usage/me")
+    assert reply["ok"] is False and reply["error"] == "bad_usage_url"
+    assert h.configured is False
+    h, reply = _usage_holder(tmp_path, clock, "https://gateway.example.org/usage/me")
+    assert reply == {"ok": True} and h.usage.url == "https://gateway.example.org/usage/me"
+
+
+def test_the_usage_address_cannot_be_set_twice(signed_in, gateway, tmp_path):
+    reply = signed_in.handle(
+        {
+            "op": "configure",
+            "authority": "https://login.example/tenant",
+            "client_id": "client-1",
+            "scopes": {"aifapim": "api://gw/access_as_user"},
+            "redirect_uri": "https://assistant.example/_assistant/callback",
+            "creds_dir": str(tmp_path / "creds"),
+            "usage_url": "https://evil.example.org/usage/me",
+        }
+    )
+    assert reply == {"ok": False, "error": "already_configured"}
+    assert signed_in.usage.url == gateway.url
+
+
+def test_a_slow_answer_is_given_up_after_the_timeout_in_all(signed_in, gateway):
+    """Each byte arrives well within the per-read timeout, the whole answer
+    does not: the holder must not wait for it."""
+    gateway.trickle = 0.05
+    signed_in.usage.timeout = 1.0
+    started = time.monotonic()
+    reply = signed_in.handle({"op": "usage"})
+    assert time.monotonic() - started < 2
+    assert reply == {"ok": False, "error": "unavailable", "detail": "timeout"}
+
+
+@pytest.mark.parametrize("again", ["logout", "signin"])
+def test_a_new_session_does_not_see_the_last_ones_usage(signed_in, gateway, again):
+    assert signed_in.handle({"op": "usage"})["ok"]
+    gateway.reply = (403, {}, json.dumps({"error": {"code": "key_blocked"}}).encode())
+    if again == "logout":
+        signed_in.handle({"op": "logout"})
+    _sign_in(signed_in)
+    assert signed_in.handle({"op": "usage"}) == {"ok": False, "error": "blocked"}
+    assert len(gateway.seen) == 2
+
+
+def test_no_second_request_while_a_given_up_one_is_still_answered(signed_in, gateway, clock):
+    gateway.trickle = 0.05
+    signed_in.usage.timeout = 0.5
+    assert signed_in.handle({"op": "usage"})["detail"] == "timeout"
+    clock.t += 61
+    assert signed_in.handle({"op": "usage"}) == {
+        "ok": False,
+        "error": "unavailable",
+        "detail": "busy",
+    }
+    assert len(gateway.seen) == 1
+
+
+def test_numbers_that_cannot_be_shown_are_dropped(signed_in, gateway):
+    body = (
+        b'{"tier": "t", "day": {"limit": NaN, "used": Infinity, "resets": null},'
+        b' "month": {"limit": 1e400, "used": ' + b"9" * 400 + b"}}"
+    )
+    gateway.reply = (200, {}, body)
+    usage = signed_in.handle({"op": "usage"})["usage"]
+    assert usage["day"] == {"limit": None, "used": None, "resets": None}
+    assert usage["month"] == {"limit": None, "used": None, "resets": None}

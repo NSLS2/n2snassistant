@@ -119,8 +119,10 @@ WEBSOCKETS_PER_USER = 64
 BODY_PER_USER = 64 << 20
 BODY_TOTAL = 256 << 20
 ASSET_PREFIX = "/_assets/"
-# Seconds the Server page waits for the server's versions.
+# Seconds the Server page waits for the server's versions, and for its AI
+# gateway usage (the holder waits up to 5 s for the gateway).
 VERSION_TIMEOUT = 3
+USAGE_TIMEOUT = 7
 ASSET_TIMEOUT = 60
 # "Open the assistant": the server running and signed in, then the web UI.
 OPEN_URL = "/_assistant/open"
@@ -831,6 +833,16 @@ class Project(Base):
         self.redirect("/")
 
 
+async def server_json(handler, path: str, timeout: float):
+    """The user's own server's answer at `path`, None when it fails."""
+    try:
+        return await handler.hub.server_api(
+            handler.user_name, handler.user_token, path, timeout=timeout
+        )
+    except HubError:
+        return None
+
+
 class ServerPage(Base):
     """The user's own assistant server: its state, Start, Stop and Delete.
     The server is always the signed-in user's; nothing in the request names it."""
@@ -846,18 +858,18 @@ class ServerPage(Base):
                 502,
             )
         state = self.hub.server_state(model)
-        status = {}
+        status, usage = {}, None
         if state == "running":
-            try:
-                # Only for the versions: a server that hangs must not hold
-                # up Stop and Delete.
-                status = await self.hub.server_api(
-                    self.user_name, self.user_token, "/assistant/status", timeout=VERSION_TIMEOUT
-                )
-            except HubError:
-                pass
-        # An empty or odd answer counts as no versions, not as an error page.
+            # Only for the versions and the usage: a server that hangs must
+            # not hold up Stop and Delete. One after the other: both wait for
+            # the server's token holder, which answers one request at a time,
+            # and a slow gateway must not push the versions past their timeout.
+            status = await server_json(self, "/assistant/status", VERSION_TIMEOUT)
+            usage = await server_json(self, "/assistant/usage", USAGE_TIMEOUT)
+        # An empty or odd answer counts as no versions and no usage, not as an
+        # error page.
         status = status if isinstance(status, dict) else {}
+        usage = usage if isinstance(usage, dict) else None
         opencode = status.get("opencode")
         versions = [
             ("Assistant", __version__),
@@ -871,6 +883,7 @@ class ServerPage(Base):
                 self.hub.server_model(model),
                 versions=versions,
                 opencode=opencode if isinstance(opencode, dict) else None,
+                usage=usage,
                 touch_bar=f"{user_ui_url(self.settings, self.user_name)}/?{TOUCH_PARAM}=",
             ),
             refresh=state.startswith("pending"),

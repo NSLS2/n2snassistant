@@ -667,6 +667,70 @@ CHOICE_HELP = (
 )
 
 
+def eastern(iso) -> str:
+    """An ISO time as "2026-12-09 10:22 EST", "" when it is not one."""
+    try:
+        t = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            return ""
+        return f"{t.astimezone(EASTERN):%Y-%m-%d %H:%M %Z}"
+    except (ValueError, OverflowError):
+        return ""
+
+
+def token_count(n) -> str:
+    """1300000 as "1.3M"."""
+    for size, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "k")):
+        if abs(n) >= size:
+            return f"{n / size:.1f}".removesuffix(".0") + suffix
+    return f"{n:g}"
+
+
+def usage_period(period: dict) -> str:
+    """'1.3M of 5M tokens (25%)', and when the count starts again."""
+    used, limit = period.get("used"), period.get("limit")
+    number = (int, float)
+    if isinstance(used, number) and isinstance(limit, number) and limit > 0:
+        text = f"{token_count(used)} of {token_count(limit)} tokens ({used / limit:.0%})"
+    elif isinstance(used, number):
+        text = f"{token_count(used)} tokens"
+    elif isinstance(limit, number):
+        text = f"Not counted yet, of {token_count(limit)} tokens"
+    else:
+        text = "Not known"
+    resets = eastern(period.get("resets")) if period.get("resets") else ""
+    if resets:
+        text += f"<br><small>Starts again {resets}</small>"
+    return text
+
+
+USAGE_ERRORS = {
+    "not_signed_in": "Sign in to see your usage.",
+    "blocked": "Your AI gateway access is blocked.",
+}
+
+
+def usage_section(usage: dict | None) -> str:
+    """The user's AI gateway usage, from their server's /assistant/usage."""
+    if not isinstance(usage, dict) or usage.get("error") == "not_configured":
+        return ""
+    figures = usage.get("usage")
+    if not usage.get("ok") or not isinstance(figures, dict):
+        text = USAGE_ERRORS.get(usage.get("error"), "Usage not available right now.")
+        return f"<h2>AI gateway</h2><p>{text}</p>"
+    rows = [("Tier", xhtml_escape(str(figures.get("tier") or "unknown")))]
+    for label, key in (("Today", "day"), ("This month", "month")):
+        period = figures.get(key)
+        rows.append((label, usage_period(period if isinstance(period, dict) else {})))
+    if figures.get("note"):
+        rows.append(("Note", xhtml_escape(str(figures["note"]))))
+    as_of = eastern(figures.get("as_of")) if figures.get("as_of") else ""
+    if as_of:
+        rows.append(("As of", as_of))
+    table = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
+    return f'<h2>AI gateway</h2><table class="status">{table}</table>'
+
+
 def server_page(
     state: str,
     server: dict,
@@ -674,10 +738,12 @@ def server_page(
     versions=(),
     touch_bar: str = "",
     opencode: dict | None = None,
+    usage: dict | None = None,
 ) -> str:
     """The user's assistant server: its state and Start, Stop and Delete, the
     `versions` (name, version or None) that are known, the user's choice of
-    OpenCode version (`opencode`, the server's status), and links that set the
+    OpenCode version (`opencode`, the server's status), the user's AI gateway
+    usage (`usage`, the server's /assistant/usage), and links that set the
     touch bar for this browser (`touch_bar` + hide, show or auto)."""
     now = now or datetime.now(UTC)
     delete = action(
@@ -722,6 +788,7 @@ def server_page(
         "so the next Start is a new server.</li>"
         + (CHOICE_HELP if chosen else "")
         + "</ul>"
+        + usage_section(usage)
         + (touch_bar_choice(touch_bar) if touch_bar else "")
     )
 

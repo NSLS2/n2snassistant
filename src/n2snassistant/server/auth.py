@@ -8,6 +8,8 @@ own Hub token; they are plain JSON APIs, never shown to a browser directly.
          -> {"ok": true, "account": ...} | {"ok": false, "error": ...}
     GET  /assistant/status
          -> {"signed_in": ..., "account": ..., "tokens": ..., "opencode": {...}}
+    GET  /assistant/usage
+         -> {"ok": true, "usage": {...}} | {"ok": false, "error": ...}
     POST /assistant/auth/logout  -> {"ok": true}
     POST /assistant/connections/<provider>/start    -> {"authorize_url": ..., "state": ...}
     POST /assistant/connections/<provider>/finish   {"code": ..., "state": ...}
@@ -144,6 +146,18 @@ class StatusHandler(_AssistantAPI):
                 {"name": p.name, "path": shown(p.path), "refused": p.refused} for p in profiles
             ],
         }
+        self.finish(json.dumps(reply))
+
+
+class UsageHandler(_AssistantAPI):
+    """The user's AI gateway usage, asked by the token holder (see holder.py)."""
+
+    @web.authenticated
+    async def get(self):
+        if self.holder is None:
+            reply = {"ok": False, "error": "not_configured"}
+        else:
+            reply = await self.holder_call("usage")
         self.finish(json.dumps(reply))
 
 
