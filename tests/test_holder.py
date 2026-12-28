@@ -894,6 +894,7 @@ USAGE = {
         "quota_used": None,
         "resets": "2027-01-01T05:00:00Z",
     },
+    "cost": {"currency": "USD", "day": 64.23, "month": 3459.55},
     "note": "Example note",
     "as_of": "2026-12-27T15:00:00Z",
 }
@@ -986,7 +987,7 @@ def test_usage_keeps_only_the_agreed_fields(signed_in, gateway, tmp_path):
     }
     gateway.reply = (200, {}, json.dumps(extra).encode())
     usage = signed_in.handle({"op": "usage"})["usage"]
-    assert set(usage) == {"tier", "day", "month", "note", "as_of"}
+    assert set(usage) == {"tier", "day", "month", "cost", "note", "as_of"}
     assert usage["tier"] == ("standard[31m" + "x" * 500)[:200]
     assert usage["day"] == {
         "limit": 5_000_000,
@@ -1012,6 +1013,25 @@ def test_usage_quota_used_falls_back_to_used_only_when_the_gateway_sends_none(si
         gateway.reply = (200, {}, json.dumps({**USAGE, "day": {**day, **sent}}).encode())
         got = signed_in.handle({"op": "usage"})["usage"]["day"]
         assert got["quota_used"] == expected and got["used"] == 5000
+
+
+def test_usage_cost_keeps_only_usd_figures_and_counts(signed_in, gateway):
+    cases = (
+        (
+            {**USAGE["cost"], "estimated": True, "unpriced_models": 8},
+            USAGE["cost"],
+        ),
+        ({"currency": "EUR", "day": 1, "month": 1}, None),
+        ("x", None),
+        (
+            {"currency": "USD", "day": "1", "month": -0.5, "extra": 1},
+            {"currency": "USD", "day": None, "month": -0.5},
+        ),
+    )
+    for sent, expected in cases:
+        signed_in._usage_cache = None
+        gateway.reply = (200, {}, json.dumps({**USAGE, "cost": sent}).encode())
+        assert signed_in.handle({"op": "usage"})["usage"]["cost"] == expected
 
 
 def test_usage_without_an_address_is_not_configured(holder):

@@ -717,6 +717,21 @@ def usage_period(period: dict) -> str:
     return text
 
 
+def usage_cost(cost) -> str:
+    """'$64.23 today, $3,459.55 this month'."""
+    if not isinstance(cost, dict) or cost.get("currency") != "USD":
+        return ""
+    number = (int, float)
+    day, month = cost.get("day"), cost.get("month")
+    if not isinstance(day, number) and not isinstance(month, number):
+        return ""
+
+    def usd(n) -> str:
+        return f"${n:,.2f}" if isinstance(n, number) and n >= 0 else "not known"
+
+    return f"{usd(day)} today, {usd(month)} this month"
+
+
 USAGE_ERRORS = {
     "not_signed_in": "Sign in to see your usage.",
     "blocked": "Your AI gateway access is blocked.",
@@ -735,8 +750,20 @@ def usage_section(usage: dict | None) -> str:
     for label, key in (("Today", "day"), ("This month", "month")):
         period = figures.get(key)
         rows.append((label, usage_period(period if isinstance(period, dict) else {})))
-    if figures.get("note"):
-        rows.append(("Note", xhtml_escape(str(figures["note"]))))
+    cost = usage_cost(figures.get("cost"))
+    if cost:
+        rows.append(("Cost", cost))
+    note = " ".join(
+        filter(
+            None,
+            (
+                xhtml_escape(str(figures["note"])) if figures.get("note") else "",
+                "Costs are approximate." if cost else "",
+            ),
+        )
+    )
+    if note:
+        rows.append(("Note", note))
     as_of = eastern(figures.get("as_of")) if figures.get("as_of") else ""
     if as_of:
         rows.append(("As of", as_of))

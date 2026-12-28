@@ -43,7 +43,7 @@ refused.
 Usage (optional). With `usage_url` configured (the AI gateway's `/usage/me`),
 the `usage` op asks it with the signin_api access token as a Bearer token and
 returns only the agreed figures (tier, today's and this month's tokens and
-limits, what counts against each limit, their reset times, a note, as_of):
+limits, what counts against each limit, their reset times, the cost, a note, as_of):
 never the token, nor the body of an error. That address is the only other one
 contacted, fixed at configure time like the authority. An answer is kept
 USAGE_CACHE seconds, until a sign-out or a new sign-in (the gateway limits calls
@@ -338,6 +338,17 @@ def _period(value) -> dict:
     }
 
 
+def _cost(value) -> dict | None:
+    # List-price cost in USD, an estimate.
+    if not isinstance(value, dict) or value.get("currency") != "USD":
+        return None
+    return {
+        "currency": "USD",
+        "day": _number(value.get("day")),
+        "month": _number(value.get("month")),
+    }
+
+
 class GatewayUsage:
     """The gateway's usage address, asked about the token's own owner."""
 
@@ -402,6 +413,7 @@ class GatewayUsage:
                 "tier": _text(data.get("tier")),
                 "day": _period(data.get("day")),
                 "month": _period(data.get("month")),
+                "cost": _cost(data.get("cost")),
                 "note": _text(data.get("note")),
                 "as_of": _text(data.get("as_of")),
             },

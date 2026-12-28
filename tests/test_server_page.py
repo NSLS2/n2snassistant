@@ -405,6 +405,39 @@ def test_a_used_up_to_twice_quota_used_names_no_processed_figure():
     assert "processed" not in html
 
 
+COST = {"currency": "USD", "day": 64.234, "month": 3459.55}
+
+
+def test_the_server_page_shows_the_cost_and_says_it_is_approximate():
+    usage = {"ok": True, "usage": {**USAGE, "cost": COST}}
+    html = usage_part(server_page("running", SERVER, NOW, usage=usage))
+    assert "<th>Cost</th><td>$64.23 today, $3,459.55 this month</td>" in html
+    assert "<th>Note</th><td>Example note Costs are approximate.</td>" in html
+
+
+@pytest.mark.parametrize(
+    "cost",
+    [
+        None,
+        "x",
+        {"currency": "EUR", "day": 1, "month": 1},
+        {"currency": "USD", "day": None, "month": None},
+    ],
+)
+def test_the_server_page_shows_no_cost_row_without_usable_usd_figures(cost):
+    usage = {"ok": True, "usage": {**USAGE, "cost": cost}}
+    html = usage_part(server_page("running", SERVER, NOW, usage=usage))
+    assert "<th>Cost</th>" not in html and "approximate" not in html
+
+
+def test_the_cost_row_says_not_known_for_a_missing_period_and_the_note_stands_alone():
+    cost = {"currency": "USD", "day": None, "month": 5}
+    usage = {"ok": True, "usage": {**USAGE, "note": None, "cost": cost}}
+    html = usage_part(server_page("running", SERVER, NOW, usage=usage))
+    assert "<th>Cost</th><td>not known today, $5.00 this month</td>" in html
+    assert "<th>Note</th><td>Costs are approximate.</td>" in html
+
+
 def test_usage_not_counted_yet_and_text_from_the_gateway_is_escaped():
     usage = {
         **USAGE,

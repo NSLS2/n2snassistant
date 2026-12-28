@@ -206,6 +206,7 @@ class UsageMe(web.RequestHandler):
                     "quota_used": None,
                     "resets": "2027-01-01T05:00:00Z",
                 },
+                "cost": {"currency": "USD", "day": 64.23, "month": 3459.55},
                 "note": "Made-up figures from the fake gateway",
                 "as_of": "2026-12-27T15:00:00Z",
             }

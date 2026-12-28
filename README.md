@@ -456,6 +456,8 @@ when each count starts again (US Eastern time), and the gateway's note. The
 figure is `quota_used`, what counts against the limit: the gateway's quota counts
 prompt and completion tokens only, so Claude cache tokens are not in it. When
 `used` (every token processed) is more than twice that, it is named below. A
+**Cost** row shows the gateway's cost in USD (an estimate at list prices), and
+the note says costs are approximate. A
 gateway that sends no `quota_used` is an older one, and `used` is shown. The
 router holds no gateway token, so it asks the user's own running server
 (`GET /assistant/usage`, with the user's Hub token, after
@@ -464,8 +466,8 @@ request at a time), whose token holder asks the gateway's `GET /usage/me`
 with the user's own gateway token (the `signin_api` token, as a Bearer token,
 no API key). The gateway answers only about the token's owner. The holder
 returns only the agreed fields (tier, the day's and the month's limit, used,
-quota_used and reset time, note, as_of), never the token or the body of an
-error, and keeps an answer a minute (forgotten at a sign-out or a new
+quota_used and reset time, the cost, note, as_of), never the token or the body
+of an error, and keeps an answer a minute (forgotten at a sign-out or a new
 sign-in): the gateway allows a few calls a minute per caller, and the sandbox's
 plugin counts against the same caller. It waits at most 5 s for the whole
 answer, so a slow gateway cannot hold up a sign-in queued behind it, and starts
