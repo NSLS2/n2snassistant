@@ -322,16 +322,22 @@ def _number(value) -> int | float | None:
         return None
 
 
+def _count(value) -> int | float | None:
+    # A token count or limit is never negative.
+    number = _number(value)
+    return number if number is not None and number >= 0 else None
+
+
 def _period(value) -> dict:
     value = value if isinstance(value, dict) else {}
-    used = _number(value.get("used"))
+    used = _count(value.get("used"))
     # `quota_used` is what counts against the limit (prompt and completion
     # tokens); `used` also holds Claude cache tokens. A gateway that sends no
     # `quota_used` is an older one, where `used` was that same figure; one that
     # sends it as null or as something odd is never replaced by `used`.
-    quota_used = _number(value["quota_used"]) if "quota_used" in value else used
+    quota_used = _count(value["quota_used"]) if "quota_used" in value else used
     return {
-        "limit": _number(value.get("limit")),
+        "limit": _count(value.get("limit")),
         "used": used,
         "quota_used": quota_used,
         "resets": _text(value.get("resets")),

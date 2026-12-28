@@ -1007,6 +1007,8 @@ def test_usage_quota_used_falls_back_to_used_only_when_the_gateway_sends_none(si
         ({"quota_used": 40}, 40),
         ({"quota_used": None}, None),
         ({"quota_used": -1.0e999}, None),
+        ({"quota_used": -1}, None),
+        ({"quota_used": 0}, 0),
         ({"quota_used": "9"}, None),
     ):
         signed_in._usage_cache = None
@@ -1032,6 +1034,13 @@ def test_usage_cost_keeps_only_usd_figures_and_counts(signed_in, gateway):
         signed_in._usage_cache = None
         gateway.reply = (200, {}, json.dumps({**USAGE, "cost": sent}).encode())
         assert signed_in.handle({"op": "usage"})["usage"]["cost"] == expected
+
+
+def test_usage_negative_limit_and_used_are_dropped(signed_in, gateway):
+    day = {"limit": -100, "used": -5, "resets": None}
+    gateway.reply = (200, {}, json.dumps({**USAGE, "day": day}).encode())
+    got = signed_in.handle({"op": "usage"})["usage"]["day"]
+    assert (got["limit"], got["used"], got["quota_used"]) == (None, None, None)
 
 
 def test_usage_without_an_address_is_not_configured(holder):
