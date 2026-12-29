@@ -687,8 +687,14 @@ def token_count(n) -> str:
 
 
 def usage_period(period: dict) -> str:
-    """'1.3M of 5M tokens (25%)', and when the count starts again."""
-    used, limit = period.get("used"), period.get("limit")
+    """'1.3M of 5M tokens (25%)', and when the count starts again.
+
+    The figure is `quota_used`, what counts against the limit, or `used` from
+    a server that sends none. `used` also holds Claude cache tokens, so it is
+    only named when it is more than twice that.
+    """
+    all_used, limit = period.get("used"), period.get("limit")
+    used = period["quota_used"] if "quota_used" in period else all_used
     number = (int, float)
     if isinstance(used, number) and isinstance(limit, number) and limit > 0:
         text = f"{token_count(used)} of {token_count(limit)} tokens ({used / limit:.0%})"
@@ -698,11 +704,41 @@ def usage_period(period: dict) -> str:
         text = f"Not counted yet, of {token_count(limit)} tokens"
     else:
         text = "Not known"
+    if (
+        "quota_used" in period
+        and isinstance(used, number)
+        and isinstance(all_used, number)
+        and all_used > 2 * used
+    ):
+        text += f"<br><small>{token_count(all_used)} processed, cache included</small>"
     resets = eastern(period.get("resets")) if period.get("resets") else ""
     if resets:
         text += f"<br><small>Starts again {resets}</small>"
     return text
 
+
+def usage_cost(cost) -> str:
+    """'$64.23 today, $3,459.55 this month'."""
+    if not isinstance(cost, dict) or cost.get("currency") != "USD":
+        return ""
+    number = (int, float)
+
+    def usable(n) -> bool:
+        return isinstance(n, number) and not isinstance(n, bool) and n >= 0
+
+    def usd(n) -> str:
+        return f"${n:,.2f}" if usable(n) else "not known"
+
+    day, month = cost.get("day"), cost.get("month")
+    if not usable(day) and not usable(month):
+        return ""
+
+    return f"{usd(day)} today, {usd(month)} this month"
+
+
+# The same words as the assistant-info plugin's panel, not the gateway's own
+# (longer) note, which is cut and reads badly in a table cell.
+USAGE_NOTE = "AI Gateway usage metrics displayed here may lag behind usage. Costs are approximate."
 
 USAGE_ERRORS = {
     "not_signed_in": "Sign in to see your usage.",
@@ -722,8 +758,10 @@ def usage_section(usage: dict | None) -> str:
     for label, key in (("Today", "day"), ("This month", "month")):
         period = figures.get(key)
         rows.append((label, usage_period(period if isinstance(period, dict) else {})))
-    if figures.get("note"):
-        rows.append(("Note", xhtml_escape(str(figures["note"]))))
+    cost = usage_cost(figures.get("cost"))
+    if cost:
+        rows.append(("Cost", cost))
+    rows.append(("Note", USAGE_NOTE))
     as_of = eastern(figures.get("as_of")) if figures.get("as_of") else ""
     if as_of:
         rows.append(("As of", as_of))

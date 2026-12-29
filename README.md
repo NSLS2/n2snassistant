@@ -452,24 +452,31 @@ restart. `/_assistant/health` names the router's version too
 
 Under **AI gateway** it shows the user's quota tier and today's and this
 month's tokens against their limits (for example "1.2M of 5M tokens (25%)"),
-when each count starts again (US Eastern time), and the gateway's note. The
+when each count starts again (US Eastern time), and a short note that the
+figures lag and costs are approximate (the page's own words, the same as the
+assistant-info plugin's, not the gateway's longer note). The
+figure is `quota_used`, what counts against the limit: the gateway's quota counts
+prompt and completion tokens only, so Claude cache tokens are not in it. When
+`used` (every token processed) is more than twice that, it is named below. A
+**Cost** row shows the gateway's cost in USD (an estimate at list prices). A
+gateway that sends no `quota_used` is an older one, and `used` is shown. The
 router holds no gateway token, so it asks the user's own running server
 (`GET /assistant/usage`, with the user's Hub token, after
 `/assistant/status`: both wait for the server's token holder, which answers one
 request at a time), whose token holder asks the gateway's `GET /usage/me`
 with the user's own gateway token (the `signin_api` token, as a Bearer token,
 no API key). The gateway answers only about the token's owner. The holder
-returns only the agreed fields (tier, the day's and the month's limit, used and
-reset time, note, as_of), never the token or the body of an error, and keeps an
-answer a minute (forgotten at a sign-out or a new sign-in): the gateway allows a
-few calls a minute per caller, and the sandbox's plugin counts against the same
-caller. It waits at most 5 s for the whole answer, so a slow gateway cannot hold
-up a sign-in queued behind it, and starts no new request while one it gave up on
-is still being answered. Without `usage_url` (the
-default), with the server stopped, or with a server older than this feature,
-there is no section. Not signed in, it says to sign in; a 429 or any other
-answer that is not the figures says "Usage not available right now"; a caller
-the gateway blocks (a JSON 403 with `key_blocked`) is told so.
+returns only the agreed fields (tier, the day's and the month's limit, used,
+quota_used and reset time, the cost, note, as_of), never the token or the body
+of an error, and keeps an answer a minute (forgotten at a sign-out or a new
+sign-in): the gateway allows a few calls a minute per caller, and the sandbox's
+plugin counts against the same caller. It waits at most 5 s for the whole
+answer, so a slow gateway cannot hold up a sign-in queued behind it, and starts
+no new request while one it gave up on is still being answered. Without
+`usage_url` (the default), with the server stopped, or with a server older
+than this feature, there is no section. Not signed in, it says to sign in; a
+429 or any other answer that is not the figures says "Usage not available right
+now"; a caller the gateway blocks (a JSON 403 with `key_blocked`) is told so.
 
 The version comes from the installed package's metadata
 (`importlib.metadata`), so a release changes only `version` in

@@ -194,8 +194,19 @@ class UsageMe(web.RequestHandler):
             {
                 "tier": "standard",
                 "caller": claims.get("preferred_username"),
-                "day": {"limit": 5000000, "used": 1250000, "resets": "2026-12-28T05:00:00Z"},
-                "month": {"limit": 100000000, "used": None, "resets": "2027-01-01T05:00:00Z"},
+                "day": {
+                    "limit": 5000000,
+                    "used": 1250000,
+                    "quota_used": 1250000,
+                    "resets": "2026-12-28T05:00:00Z",
+                },
+                "month": {
+                    "limit": 100000000,
+                    "used": None,
+                    "quota_used": None,
+                    "resets": "2027-01-01T05:00:00Z",
+                },
+                "cost": {"currency": "USD", "day": 64.23, "month": 3459.55},
                 "note": "Made-up figures from the fake gateway",
                 "as_of": "2026-12-27T15:00:00Z",
             }

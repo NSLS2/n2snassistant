@@ -43,13 +43,13 @@ refused.
 Usage (optional). With `usage_url` configured (the AI gateway's `/usage/me`),
 the `usage` op asks it with the signin_api access token as a Bearer token and
 returns only the agreed figures (tier, today's and this month's tokens and
-limits, their reset times, a note, as_of): never the token, nor the body of an
-error. That address is the only other one contacted, fixed at configure time
-like the authority. An answer is kept USAGE_CACHE seconds, until a sign-out or a new
-sign-in (the gateway limits calls per caller, and the sandbox's plugin counts
-against the same caller), and one call waits at most USAGE_TIMEOUT seconds in
-all (the request runs in a thread of its own), so a slow gateway cannot hold up
-a sign-in behind it.
+limits, what counts against each limit, their reset times, the cost, a note, as_of):
+never the token, nor the body of an error. That address is the only other one
+contacted, fixed at configure time like the authority. An answer is kept
+USAGE_CACHE seconds, until a sign-out or a new sign-in (the gateway limits calls
+per caller, and the sandbox's plugin counts against the same caller), and one
+call waits at most USAGE_TIMEOUT seconds in all (the request runs in a thread of
+its own), so a slow gateway cannot hold up a sign-in behind it.
 
 Connections (optional: GitHub, Slack). A GitHub App's user token needs the
 app's client secret to redeem the code and to refresh, Slack may want its own
@@ -322,12 +322,36 @@ def _number(value) -> int | float | None:
         return None
 
 
+def _count(value) -> int | float | None:
+    # A token count or limit is never negative.
+    number = _number(value)
+    return number if number is not None and number >= 0 else None
+
+
 def _period(value) -> dict:
     value = value if isinstance(value, dict) else {}
+    used = _count(value.get("used"))
+    # `quota_used` is what counts against the limit (prompt and completion
+    # tokens); `used` also holds Claude cache tokens. A gateway that sends no
+    # `quota_used` is an older one, where `used` was that same figure; one that
+    # sends it as null or as something odd is never replaced by `used`.
+    quota_used = _count(value["quota_used"]) if "quota_used" in value else used
     return {
-        "limit": _number(value.get("limit")),
-        "used": _number(value.get("used")),
+        "limit": _count(value.get("limit")),
+        "used": used,
+        "quota_used": quota_used,
         "resets": _text(value.get("resets")),
+    }
+
+
+def _cost(value) -> dict | None:
+    # List-price cost in USD, an estimate.
+    if not isinstance(value, dict) or value.get("currency") != "USD":
+        return None
+    return {
+        "currency": "USD",
+        "day": _count(value.get("day")),
+        "month": _count(value.get("month")),
     }
 
 
@@ -395,6 +419,7 @@ class GatewayUsage:
                 "tier": _text(data.get("tier")),
                 "day": _period(data.get("day")),
                 "month": _period(data.get("month")),
+                "cost": _cost(data.get("cost")),
                 "note": _text(data.get("note")),
                 "as_of": _text(data.get("as_of")),
             },

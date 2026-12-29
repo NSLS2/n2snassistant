@@ -8,7 +8,7 @@ from tornado.httputil import HTTPHeaders
 
 from n2snassistant.router.handlers import Base, Logout, ServerPage
 from n2snassistant.router.hub import HubClient, HubError
-from n2snassistant.router.pages import landing_user, server_page, when
+from n2snassistant.router.pages import USAGE_NOTE, landing_user, server_page, when
 
 NOW = datetime(2026, 12, 9, 15, 30, tzinfo=UTC)
 SERVER = {"started": "2026-12-09T15:00:00.000000Z", "last_activity": "2026-12-09T15:28:00Z"}
@@ -373,8 +373,80 @@ def test_the_server_page_shows_the_ai_gateway_usage():
     assert "<th>Today</th><td>1.2M of 5M tokens (25%)" in html
     assert "Starts again 2026-12-28 00:00 EST" in html
     assert "<th>This month</th><td>12M of 100M tokens (12%)" in html
-    assert "<th>Note</th><td>Example note</td>" in html
+    assert f"<th>Note</th><td>{USAGE_NOTE}</td>" in html
     assert "<th>As of</th><td>2026-12-27 10:00 EST</td>" in html
+
+
+def test_the_usage_figure_is_quota_used_and_a_far_larger_used_is_named():
+    usage = {**USAGE, "day": {"limit": 100, "used": 10_000, "quota_used": 3, "resets": None}}
+    html = usage_part(server_page("running", SERVER, NOW, usage={"ok": True, "usage": usage}))
+    assert (
+        "<th>Today</th><td>3 of 100 tokens (3%)<br><small>10k processed, cache included</small>"
+        in html
+    )
+
+
+def test_the_usage_figure_is_used_when_there_is_no_quota_used_and_none_when_it_is_null():
+    day = {"limit": 100, "used": 10_000, "resets": None}
+    html = usage_part(
+        server_page("running", SERVER, NOW, usage={"ok": True, "usage": {**USAGE, "day": day}})
+    )
+    assert "<th>Today</th><td>10k of 100 tokens (10000%)</td>" in html
+    day["quota_used"] = None
+    html = usage_part(
+        server_page("running", SERVER, NOW, usage={"ok": True, "usage": {**USAGE, "day": day}})
+    )
+    assert "<th>Today</th><td>Not counted yet, of 100 tokens</td>" in html
+
+
+def test_a_used_up_to_twice_quota_used_names_no_processed_figure():
+    usage = {**USAGE, "day": {"limit": 100, "used": 20, "quota_used": 10, "resets": None}}
+    html = usage_part(server_page("running", SERVER, NOW, usage={"ok": True, "usage": usage}))
+    assert "processed" not in html
+
+
+COST = {"currency": "USD", "day": 64.234, "month": 3459.55}
+
+
+def test_the_server_page_shows_the_cost_and_says_it_is_approximate():
+    usage = {"ok": True, "usage": {**USAGE, "cost": COST}}
+    html = usage_part(server_page("running", SERVER, NOW, usage=usage))
+    assert "<th>Cost</th><td>$64.23 today, $3,459.55 this month</td>" in html
+    assert f"<th>Note</th><td>{USAGE_NOTE}</td>" in html
+
+
+@pytest.mark.parametrize(
+    "cost",
+    [
+        None,
+        "x",
+        {"currency": "EUR", "day": 1, "month": 1},
+        {"currency": "USD", "day": None, "month": None},
+        {"currency": "USD", "day": None, "month": -0.5},
+        {"currency": "USD", "day": True, "month": "5"},
+    ],
+)
+def test_the_server_page_shows_no_cost_row_without_usable_usd_figures(cost):
+    usage = {"ok": True, "usage": {**USAGE, "cost": cost}}
+    html = usage_part(server_page("running", SERVER, NOW, usage=usage))
+    assert "<th>Cost</th>" not in html
+
+
+def test_the_cost_row_says_not_known_for_a_missing_period():
+    cost = {"currency": "USD", "day": None, "month": 5}
+    usage = {"ok": True, "usage": {**USAGE, "cost": cost}}
+    html = usage_part(server_page("running", SERVER, NOW, usage=usage))
+    assert "<th>Cost</th><td>not known today, $5.00 this month</td>" in html
+
+
+def test_the_note_is_the_pages_own_whatever_the_gateway_sends():
+    usage = {
+        "ok": True,
+        "usage": {**USAGE, "note": "<script>Used counts every token", "cost": None},
+    }
+    html = usage_part(server_page("running", SERVER, NOW, usage=usage))
+    assert "<script>" not in html and "Used counts" not in html
+    assert f"<th>Note</th><td>{USAGE_NOTE}</td>" in html
 
 
 def test_usage_not_counted_yet_and_text_from_the_gateway_is_escaped():
@@ -387,7 +459,7 @@ def test_usage_not_counted_yet_and_text_from_the_gateway_is_escaped():
         "as_of": "0001-01-01T00:00:00Z",
     }
     html = usage_part(server_page("running", SERVER, NOW, usage={"ok": True, "usage": usage}))
-    assert "<th>Tier</th><td>&lt;b&gt;</td>" in html and "&lt;script&gt;" in html
+    assert "<th>Tier</th><td>&lt;b&gt;</td>" in html
     assert "<th>Today</th><td>Not counted yet, of 5M tokens</td>" in html
     assert "<th>This month</th><td>950 tokens</td>" in html
     assert "<script>" not in html and "As of" not in html and "Starts again" not in html
