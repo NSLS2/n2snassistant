@@ -736,6 +736,10 @@ def usage_cost(cost) -> str:
     return f"{usd(day)} today, {usd(month)} this month"
 
 
+# The same words as the assistant-info plugin's panel, not the gateway's own
+# (longer) note, which is cut and reads badly in a table cell.
+USAGE_NOTE = "AI Gateway usage metrics displayed here may lag behind usage. Costs are approximate."
+
 USAGE_ERRORS = {
     "not_signed_in": "Sign in to see your usage.",
     "blocked": "Your AI gateway access is blocked.",
@@ -757,17 +761,7 @@ def usage_section(usage: dict | None) -> str:
     cost = usage_cost(figures.get("cost"))
     if cost:
         rows.append(("Cost", cost))
-    note = " ".join(
-        filter(
-            None,
-            (
-                xhtml_escape(str(figures["note"])) if figures.get("note") else "",
-                "Costs are approximate." if cost else "",
-            ),
-        )
-    )
-    if note:
-        rows.append(("Note", note))
+    rows.append(("Note", USAGE_NOTE))
     as_of = eastern(figures.get("as_of")) if figures.get("as_of") else ""
     if as_of:
         rows.append(("As of", as_of))

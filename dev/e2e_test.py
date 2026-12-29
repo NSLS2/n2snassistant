@@ -668,7 +668,7 @@ def main() -> int:
         and "<th>Today</th><td>1.2M of 5M tokens (25%)" in r.text
         and "<th>This month</th><td>Not counted yet, of 100M tokens" in r.text
         and "<th>Cost</th><td>$64.23 today, $3,459.55 this month" in r.text
-        and "Made-up figures from the fake gateway" in r.text
+        and "usage metrics displayed here may lag behind usage" in r.text
         and f"{USER}@example.org" not in r.text,
         r.text[-1500:],
     )

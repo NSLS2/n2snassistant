@@ -452,12 +452,13 @@ restart. `/_assistant/health` names the router's version too
 
 Under **AI gateway** it shows the user's quota tier and today's and this
 month's tokens against their limits (for example "1.2M of 5M tokens (25%)"),
-when each count starts again (US Eastern time), and the gateway's note. The
+when each count starts again (US Eastern time), and a short note that the
+figures lag and costs are approximate (the page's own words, the same as the
+assistant-info plugin's, not the gateway's longer note). The
 figure is `quota_used`, what counts against the limit: the gateway's quota counts
 prompt and completion tokens only, so Claude cache tokens are not in it. When
 `used` (every token processed) is more than twice that, it is named below. A
-**Cost** row shows the gateway's cost in USD (an estimate at list prices), and
-the note says costs are approximate. A
+**Cost** row shows the gateway's cost in USD (an estimate at list prices). A
 gateway that sends no `quota_used` is an older one, and `used` is shown. The
 router holds no gateway token, so it asks the user's own running server
 (`GET /assistant/usage`, with the user's Hub token, after
