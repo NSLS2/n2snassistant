@@ -215,11 +215,43 @@ COPY_SCRIPT = """
 """
 
 MARKERS = re.compile(r"%%(TITLE|BODY|SCRIPT|NAV|SCHEME|THEME)%%")
+# An opening tag, up to its closing ">" (a ">" inside a quoted attribute does not close it).
+START_TAGS = [
+    re.compile(rf"<{name}(?=[\s/>])(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", re.IGNORECASE)
+    for name in ("head", "body")
+]
+DOCTYPE = re.compile(r"\s*<!doctype[^>]*>", re.IGNORECASE)
+# Text a tag in it is not a tag of the page: comments, scripts and styles.
+INERT = re.compile(r"<!--.*?-->|<(script|style)\b.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+
+
+def early_position(template: str) -> int:
+    """Where a script goes to run before any of the page can be painted: after the
+    <head> tag, else the <body> tag, else the doctype (a script before it would
+    put the browser in quirks mode), else the start of the document. A tag inside
+    a comment, script or style is not one."""
+    inert = [m.span() for m in INERT.finditer(template)]
+    for tag in START_TAGS:
+        for found in tag.finditer(template):
+            if not any(start <= found.start() < end for start, end in inert):
+                return found.end()
+    found = DOCTYPE.match(template)
+    return found.end() if found else 0
 
 
 def render(
-    template: str, title: str, body: str, script: str = "", nav: str = "", scheme: str = ""
+    template: str,
+    title: str,
+    body: str,
+    script: str = "",
+    nav: str = "",
+    scheme: str = "",
+    early: str = "",
 ) -> str:
+    # `early` runs before any of the page can be painted.
+    if early:
+        at = early_position(template)
+        template = template[:at] + early + template[at:]
     # One pass, so a marker inside the body or title is not replaced again.
     values = {
         "TITLE": xhtml_escape(title),
@@ -319,6 +351,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .bar nav a[aria-current] { background: rgba(255,255,255,.2); opacity: 1; }
 @media (max-width: 32em) { .bar strong { display: none; } .bar nav a { padding: .2em .6em; } }
 main { max-width: 46em; margin: 0 auto; padding: .5em 1em 3em; }
+main:has(.panels) { max-width: 70em; }
 h1 { margin: .7em 0 .5em; font-size: 1.5em; }
 h3 { margin: 0 0 .4em; }
 a { color: var(--link); }
@@ -336,6 +369,8 @@ code { padding: 0 .3em; background: var(--code); border-radius: 4px; }
 .panel, .boxed, .starting { padding: .6em 1.1em; margin: 0 0 1em; background: var(--surface);
   border: 1px solid var(--border); border-radius: 10px; }
 .boxed.warn { background: var(--warn-bg); border-color: var(--warn-border); }
+.panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1em; }
+@media (max-width: 52em) { .panels { grid-template-columns: minmax(0, 1fr); } }
 .boxed p:last-child, .panel p:last-child { margin-bottom: .6em; }
 table.status { width: 100%; margin: 0 0 1.2em; border-collapse: collapse;
   background: var(--surface); border: 1px solid var(--border); }
@@ -400,13 +435,28 @@ APP_TEMPLATE = (
 )
 
 # In the installed app window, a page that has an app version moves to it,
-# taking the scheme (only) along: the app page is the one that reads it.
+# taking the scheme (only) along: the app page is the one that reads it. The page
+# is hidden (in the app's background colour) while the app page is fetched, or the
+# site's page would show until it arrives; a failed move shows it, as it was, after
+# 3 s. The colour is the scheme in the address, else the one the server read from
+# the cookie (%SCHEME%), else the system's.
 APP_REDIRECT = """
 <script>
 if (["standalone", "minimal-ui", "window-controls-overlay"].some(function (mode) {
   return matchMedia("(display-mode: " + mode + ")").matches;
 })) {
   var scheme = new URLSearchParams(location.search).get("scheme");
+  var pick = scheme === null ? %SCHEME% : scheme;
+  var dark = pick === "dark" ||
+    (pick !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+  var root = document.documentElement;
+  var before = root.style.background;
+  root.style.visibility = "hidden";
+  root.style.background = dark ? "#11181c" : "#f3f6f7";
+  setTimeout(function () {
+    root.style.visibility = "";
+    root.style.background = before;
+  }, 3000);
   location.replace(%TARGET% + (scheme === null ? "" : "?scheme=" + encodeURIComponent(scheme)));
 }
 </script>
@@ -447,9 +497,13 @@ def app_nav(path: str, connections: bool) -> str:
     return "<nav>" + "".join(links) + "</nav>"
 
 
-def app_redirect(path: str) -> str:
+def app_redirect(path: str, scheme: str = "") -> str:
     target = APP_PAGES.get(path)
-    return APP_REDIRECT.replace("%TARGET%", json.dumps(target)) if target else ""
+    if not target:
+        return ""
+    return APP_REDIRECT.replace("%TARGET%", json.dumps(target)).replace(
+        "%SCHEME%", json.dumps(scheme if scheme in SCHEMES else "")
+    )
 
 
 class StaticFiles(PathOnlyLogs, web.StaticFileHandler):

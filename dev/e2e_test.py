@@ -41,6 +41,11 @@ HUB_PASSWORD = os.environ["E2E_HUB_PASSWORD"]
 failures = []
 
 
+def without_scripts(html):
+    """The page without its scripts, whose text names things the page does not show."""
+    return re.sub(r"<script>.*?</script>", "", html, flags=re.S)
+
+
 def check(name, cond, detail=""):
     print(("ok   " if cond else "FAIL ") + name + ("" if cond else f": {detail}"))
     if not cond:
@@ -209,7 +214,7 @@ def main() -> int:
     )
     check("a cross-site Start is refused", r.status_code == 403, r.status_code)
     r = s.post(ROUTER + "/_assistant/signin", data={"next": ""}, headers=start)
-    check("starting page", "Starting OpenCode" in r.text.split("<script>")[0], r.text[:300])
+    check("starting page", "Starting OpenCode" in without_scripts(r.text), r.text[:300])
     check(
         "the starting page has the icon, the steps and the status line, and nothing moves",
         'class="starting-icon"' in r.text
@@ -710,7 +715,7 @@ def main() -> int:
         "a stopped server: the landing page says so and does not start it",
         r.status_code == 200
         and "Stopped" in r.text
-        and "Starting" not in r.text.split("<script>")[0]
+        and "Starting" not in without_scripts(r.text)
         and '<form class="starts" method="post" action="/_assistant/signin">' in r.text
         and "Starting OpenCode; this takes a few seconds." in r.text,
         r.text[:300],
@@ -957,7 +962,9 @@ def main() -> int:
     r = s.get(ROUTER + PAGE)
     check(
         "the normal connections page moves into the app window, and is not the app template",
-        'location.replace("/_assistant/app/connections"' in r.text and 'class="bar"' not in r.text,
+        'location.replace("/_assistant/app/connections"' in r.text
+        and 'visibility = "hidden"' in r.text
+        and 'class="bar"' not in r.text,
         r.text[-300:],
     )
     r = s.get(app + "/connections?scheme=dark")
@@ -967,6 +974,7 @@ def main() -> int:
         and 'class="bar"' in r.text
         and '<html lang="en" data-scheme="dark">' in r.text
         and "E2E site" not in r.text
+        and '<div class="panels">' in r.text
         and "Connected as" in r.text,
         f"{r.status_code} {r.text[:300]}",
     )
@@ -1367,7 +1375,7 @@ def main() -> int:
         "Start on the Server page goes back to the page",
         r.url == ROUTER + "/_assistant/server"
         and r.status_code == 200
-        and ("Starting" in r.text.split("<script>")[0] or "Running" in r.text),
+        and ("Starting" in without_scripts(r.text) or "Running" in r.text),
         r.text[:400],
     )
     deadline = time.time() + 90

@@ -626,6 +626,7 @@ def test_router_pages_cannot_be_framed():
     handler = SimpleNamespace(
         callback_page=False,
         app_mode=False,
+        scheme="",
         request=SimpleNamespace(path="/x", method="GET"),
         conf=SimpleNamespace(page_template=DEFAULT_TEMPLATE),
         set_status=lambda s: None,
@@ -755,6 +756,7 @@ def test_a_callback_page_has_an_opaque_origin(callback, sandboxed):
     handler = SimpleNamespace(
         callback_page=callback.callback_page,
         app_mode=False,
+        scheme="",
         request=SimpleNamespace(path="/x", method="GET"),
         conf=SimpleNamespace(page_template=DEFAULT_TEMPLATE),
         set_status=lambda s: None,
@@ -784,6 +786,7 @@ async def test_the_hub_is_asked_about_a_token_without_blocking(cls):
         hub_auth=SimpleNamespace(get_user=get_user),
         request=SimpleNamespace(method="GET", path="/", uri="/", headers={}),
         app_mode=False,
+        scheme="",
         form_posts_only=True,
     )
     await cls.prepare(handler)

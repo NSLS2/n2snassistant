@@ -292,6 +292,7 @@ def page_script(refresh):
     handler = SimpleNamespace(
         callback_page=False,
         app_mode=False,
+        scheme="",
         request=SimpleNamespace(path="/x", method="GET"),
         conf=SimpleNamespace(page_template=DEFAULT_TEMPLATE),
         set_status=lambda s: None,

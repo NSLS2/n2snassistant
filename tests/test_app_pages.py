@@ -113,6 +113,83 @@ def test_only_a_get_of_a_page_with_an_app_version_moves_into_the_app():
     assert app_redirect("/_assistant/open") == ""
 
 
+def test_the_page_is_hidden_in_the_app_colour_while_the_app_page_is_fetched():
+    script = app_redirect("/_assistant/connections")
+    assert script.index('style.visibility = "hidden"') < script.index("location.replace")
+    assert '"#11181c" : "#f3f6f7"' in script and "prefers-color-scheme: dark" in script
+    # a failed move shows the page again, with its own background
+    assert 'style.visibility = ""' in script and "root.style.background = before" in script
+    assert script.index("var before = root.style.background") < script.index(
+        'style.visibility = "hidden"'
+    )
+
+
+EARLY = "<script>EARLY</script>"
+
+
+def early(template: str) -> str:
+    return render(template, "T", "", "<s/>", early=EARLY)
+
+
+def test_the_redirect_script_comes_before_any_visible_markup():
+    out = early(
+        "<html><head><title>x</title></head><body class='x'><h1>%%TITLE%%</h1>%%SCRIPT%%</body>"
+    )
+    assert (
+        out.index("<head>")
+        < out.index("EARLY")
+        < out.index("<title>")
+        < out.index("<h1>")
+        < out.index("<s/>")
+    )
+    assert early("<body class='x'><h1>%%TITLE%%</h1>").startswith("<body class='x'>" + EARLY)
+
+
+@pytest.mark.parametrize(
+    ("template", "before"),
+    [
+        ('<body data-label="a > b"><h1>%%TITLE%%</h1>', '<body data-label="a > b">'),
+        ("<body data-label='a > b'><h1>%%TITLE%%</h1>", "<body data-label='a > b'>"),
+        ("<HEAD lang=en><title>x</title>", "<HEAD lang=en>"),
+        ("<header>h</header><body><h1>%%TITLE%%</h1>", "<header>h</header><body>"),
+        ("<!DOCTYPE html>\n<h1>%%TITLE%%</h1>", "<!DOCTYPE html>"),
+        ("<h1>%%TITLE%%</h1>", ""),
+        (
+            "<!-- e.g. <head>x</head> --><head><title>x</title>",
+            "<!-- e.g. <head>x</head> --><head>",
+        ),
+        (
+            "<script>var h = '<head>';</script><body><h1>%%TITLE%%</h1>",
+            "<script>var h = '<head>';</script><body>",
+        ),
+        ("<style>/* <body> */</style><HEAD>", "<style>/* <body> */</style><HEAD>"),
+    ],
+)
+def test_the_redirect_script_goes_after_the_whole_opening_tag_or_the_doctype(template, before):
+    assert early(template).startswith(before + EARLY)
+
+
+def test_a_normal_page_has_its_redirect_before_its_content_not_after_it():
+    handler, out = fake("/_assistant/connections")
+    Base.page(handler, "Connections", "<p>x</p>")
+    html = out["html"]
+    assert html.index("location.replace") < html.index("<h1>")
+
+
+def test_the_saved_scheme_colours_the_blank_page_when_the_address_has_none():
+    assert 'var pick = scheme === null ? "dark" : scheme;' in app_redirect("/", "dark")
+    assert 'var pick = scheme === null ? "" : scheme;' in app_redirect("/", "")
+    assert 'var pick = scheme === null ? "" : scheme;' in app_redirect("/", "purple")
+    assert "%SCHEME%" not in app_redirect("/", "light")
+
+
+def test_the_connection_panels_are_two_across_and_one_on_a_narrow_window():
+    css = APP_TEMPLATE
+    assert ".panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" in css
+    assert "@media (max-width: 52em) { .panels { grid-template-columns: minmax(0, 1fr); } }" in css
+    assert "main:has(.panels) { max-width: 70em; }" in css
+
+
 def fake(path, method="GET", cookie="", connections=None, status_args=None):
     out = {}
     handler = SimpleNamespace(
@@ -145,6 +222,12 @@ def test_an_error_page_under_app_keeps_the_user_in_the_app():
         handler, "Server not changed", "<a class='button' href='/_assistant/server'>Back</a>", 502
     )
     assert "href='/_assistant/app/server'" in out["html"] and "boxed warn" in out["html"]
+
+
+def test_a_normal_page_passes_the_saved_scheme_to_its_redirect():
+    handler, out = fake("/_assistant/connections", cookie="dark")
+    Base.page(handler, "Connections", "<p>x</p>")
+    assert 'var pick = scheme === null ? "dark" : scheme;' in out["html"]
 
 
 def test_a_normal_page_gets_the_app_window_redirect_only_for_a_get_that_worked():
