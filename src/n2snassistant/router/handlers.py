@@ -417,9 +417,10 @@ class Base(PathOnlyLogs, HubOAuthenticated, web.RequestHandler):
             return self.finish(
                 render(APP_TEMPLATE, title, app_links(body), script, nav, self.scheme)
             )
+        early = ""
         if self.request.method == "GET" and status < 400:
-            script += app_redirect(self.request.path, self.scheme)
-        self.finish(render(self.conf.page_template, title, body, script))
+            early = app_redirect(self.request.path, self.scheme)
+        self.finish(render(self.conf.page_template, title, body, script, early=early))
 
     def write_error(self, status_code, **kwargs):
         exc = kwargs.get("exc_info", (None, None))[1]

@@ -215,11 +215,24 @@ COPY_SCRIPT = """
 """
 
 MARKERS = re.compile(r"%%(TITLE|BODY|SCRIPT|NAV|SCHEME|THEME)%%")
+BODY_TAG = re.compile(r"<body[^>]*>", re.IGNORECASE)
 
 
 def render(
-    template: str, title: str, body: str, script: str = "", nav: str = "", scheme: str = ""
+    template: str,
+    title: str,
+    body: str,
+    script: str = "",
+    nav: str = "",
+    scheme: str = "",
+    early: str = "",
 ) -> str:
+    # `early` goes right after the <body> tag (the start of the document if the
+    # template has none), so it runs before any of the page can be painted.
+    if early:
+        found = BODY_TAG.search(template)
+        at = found.end() if found else 0
+        template = template[:at] + early + template[at:]
     # One pass, so a marker inside the body or title is not replaced again.
     values = {
         "TITLE": xhtml_escape(title),

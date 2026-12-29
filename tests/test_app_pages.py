@@ -124,6 +124,23 @@ def test_the_page_is_hidden_in_the_app_colour_while_the_app_page_is_fetched():
     )
 
 
+def test_the_redirect_script_comes_before_any_visible_markup():
+    early = "<script>EARLY</script>"
+    template = "<html><head></head><body class='x'><h1>%%TITLE%%</h1>%%SCRIPT%%</body>"
+    out = render(template, "T", "", "<s/>", early=early)
+    assert (
+        out.index("<body class='x'>") < out.index("EARLY") < out.index("<h1>") < out.index("<s/>")
+    )
+    assert render("%%TITLE%%", "T", "", early=early).startswith(early)
+
+
+def test_a_normal_page_has_its_redirect_before_its_content_not_after_it():
+    handler, out = fake("/_assistant/connections")
+    Base.page(handler, "Connections", "<p>x</p>")
+    html = out["html"]
+    assert html.index("location.replace") < html.index("<h1>")
+
+
 def test_the_saved_scheme_colours_the_blank_page_when_the_address_has_none():
     assert 'var pick = scheme === null ? "dark" : scheme;' in app_redirect("/", "dark")
     assert 'var pick = scheme === null ? "" : scheme;' in app_redirect("/", "")
