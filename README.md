@@ -421,8 +421,9 @@ On a normal page that has an app version (`/`, `/_assistant/server` and
 `minimal-ui` or `window-controls-overlay`) it moves to the app version. A
 `scheme` parameter in the address goes with it (`?scheme=dark` stays
 `?scheme=dark`); no other parameter does. The page is hidden, in the app's
-background colour, while the app page is fetched (a failed move shows it again
-after 3 s), so the site's page does not flash first. A browser tab is left
+background colour (the scheme in the address, else the saved one, else the
+system's), while the app page is fetched (a failed move shows it again, as it
+was, after 3 s), so the site's page does not flash first. A browser tab is left
 alone. A site template needs nothing for this beyond the `%%SCRIPT%%` marker it
 has already.
 

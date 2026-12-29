@@ -405,19 +405,26 @@ APP_TEMPLATE = (
 # In the installed app window, a page that has an app version moves to it,
 # taking the scheme (only) along: the app page is the one that reads it. The page
 # is hidden (in the app's background colour) while the app page is fetched, or the
-# site's page would show until it arrives; a failed move shows it after 3 s.
+# site's page would show until it arrives; a failed move shows it, as it was, after
+# 3 s. The colour is the scheme in the address, else the one the server read from
+# the cookie (%SCHEME%), else the system's.
 APP_REDIRECT = """
 <script>
 if (["standalone", "minimal-ui", "window-controls-overlay"].some(function (mode) {
   return matchMedia("(display-mode: " + mode + ")").matches;
 })) {
   var scheme = new URLSearchParams(location.search).get("scheme");
-  var dark = scheme === "dark" ||
-    (scheme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+  var pick = scheme === null ? %SCHEME% : scheme;
+  var dark = pick === "dark" ||
+    (pick !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
   var root = document.documentElement;
+  var before = root.style.background;
   root.style.visibility = "hidden";
   root.style.background = dark ? "#11181c" : "#f3f6f7";
-  setTimeout(function () { root.style.visibility = ""; }, 3000);
+  setTimeout(function () {
+    root.style.visibility = "";
+    root.style.background = before;
+  }, 3000);
   location.replace(%TARGET% + (scheme === null ? "" : "?scheme=" + encodeURIComponent(scheme)));
 }
 </script>
@@ -458,9 +465,13 @@ def app_nav(path: str, connections: bool) -> str:
     return "<nav>" + "".join(links) + "</nav>"
 
 
-def app_redirect(path: str) -> str:
+def app_redirect(path: str, scheme: str = "") -> str:
     target = APP_PAGES.get(path)
-    return APP_REDIRECT.replace("%TARGET%", json.dumps(target)) if target else ""
+    if not target:
+        return ""
+    return APP_REDIRECT.replace("%TARGET%", json.dumps(target)).replace(
+        "%SCHEME%", json.dumps(scheme if scheme in SCHEMES else "")
+    )
 
 
 class StaticFiles(PathOnlyLogs, web.StaticFileHandler):

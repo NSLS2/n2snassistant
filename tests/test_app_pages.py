@@ -117,7 +117,18 @@ def test_the_page_is_hidden_in_the_app_colour_while_the_app_page_is_fetched():
     script = app_redirect("/_assistant/connections")
     assert script.index('style.visibility = "hidden"') < script.index("location.replace")
     assert '"#11181c" : "#f3f6f7"' in script and "prefers-color-scheme: dark" in script
-    assert 'style.visibility = ""' in script  # a failed move shows the page again
+    # a failed move shows the page again, with its own background
+    assert 'style.visibility = ""' in script and "root.style.background = before" in script
+    assert script.index("var before = root.style.background") < script.index(
+        'style.visibility = "hidden"'
+    )
+
+
+def test_the_saved_scheme_colours_the_blank_page_when_the_address_has_none():
+    assert 'var pick = scheme === null ? "dark" : scheme;' in app_redirect("/", "dark")
+    assert 'var pick = scheme === null ? "" : scheme;' in app_redirect("/", "")
+    assert 'var pick = scheme === null ? "" : scheme;' in app_redirect("/", "purple")
+    assert "%SCHEME%" not in app_redirect("/", "light")
 
 
 def test_the_connection_panels_are_two_across_and_one_on_a_narrow_window():
@@ -159,6 +170,12 @@ def test_an_error_page_under_app_keeps_the_user_in_the_app():
         handler, "Server not changed", "<a class='button' href='/_assistant/server'>Back</a>", 502
     )
     assert "href='/_assistant/app/server'" in out["html"] and "boxed warn" in out["html"]
+
+
+def test_a_normal_page_passes_the_saved_scheme_to_its_redirect():
+    handler, out = fake("/_assistant/connections", cookie="dark")
+    Base.page(handler, "Connections", "<p>x</p>")
+    assert 'var pick = scheme === null ? "dark" : scheme;' in out["html"]
 
 
 def test_a_normal_page_gets_the_app_window_redirect_only_for_a_get_that_worked():
