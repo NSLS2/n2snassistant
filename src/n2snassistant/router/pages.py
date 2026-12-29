@@ -221,16 +221,20 @@ START_TAGS = [
     for name in ("head", "body")
 ]
 DOCTYPE = re.compile(r"\s*<!doctype[^>]*>", re.IGNORECASE)
+# Text a tag in it is not a tag of the page: comments, scripts and styles.
+INERT = re.compile(r"<!--.*?-->|<(script|style)\b.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
 
 
 def early_position(template: str) -> int:
     """Where a script goes to run before any of the page can be painted: after the
     <head> tag, else the <body> tag, else the doctype (a script before it would
-    put the browser in quirks mode), else the start of the document."""
+    put the browser in quirks mode), else the start of the document. A tag inside
+    a comment, script or style is not one."""
+    inert = [m.span() for m in INERT.finditer(template)]
     for tag in START_TAGS:
-        found = tag.search(template)
-        if found:
-            return found.end()
+        for found in tag.finditer(template):
+            if not any(start <= found.start() < end for start, end in inert):
+                return found.end()
     found = DOCTYPE.match(template)
     return found.end() if found else 0
 

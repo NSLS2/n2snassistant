@@ -154,6 +154,15 @@ def test_the_redirect_script_comes_before_any_visible_markup():
         ("<header>h</header><body><h1>%%TITLE%%</h1>", "<header>h</header><body>"),
         ("<!DOCTYPE html>\n<h1>%%TITLE%%</h1>", "<!DOCTYPE html>"),
         ("<h1>%%TITLE%%</h1>", ""),
+        (
+            "<!-- e.g. <head>x</head> --><head><title>x</title>",
+            "<!-- e.g. <head>x</head> --><head>",
+        ),
+        (
+            "<script>var h = '<head>';</script><body><h1>%%TITLE%%</h1>",
+            "<script>var h = '<head>';</script><body>",
+        ),
+        ("<style>/* <body> */</style><HEAD>", "<style>/* <body> */</style><HEAD>"),
     ],
 )
 def test_the_redirect_script_goes_after_the_whole_opening_tag_or_the_doctype(template, before):
