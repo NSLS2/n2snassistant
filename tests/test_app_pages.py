@@ -124,14 +124,40 @@ def test_the_page_is_hidden_in_the_app_colour_while_the_app_page_is_fetched():
     )
 
 
+EARLY = "<script>EARLY</script>"
+
+
+def early(template: str) -> str:
+    return render(template, "T", "", "<s/>", early=EARLY)
+
+
 def test_the_redirect_script_comes_before_any_visible_markup():
-    early = "<script>EARLY</script>"
-    template = "<html><head></head><body class='x'><h1>%%TITLE%%</h1>%%SCRIPT%%</body>"
-    out = render(template, "T", "", "<s/>", early=early)
-    assert (
-        out.index("<body class='x'>") < out.index("EARLY") < out.index("<h1>") < out.index("<s/>")
+    out = early(
+        "<html><head><title>x</title></head><body class='x'><h1>%%TITLE%%</h1>%%SCRIPT%%</body>"
     )
-    assert render("%%TITLE%%", "T", "", early=early).startswith(early)
+    assert (
+        out.index("<head>")
+        < out.index("EARLY")
+        < out.index("<title>")
+        < out.index("<h1>")
+        < out.index("<s/>")
+    )
+    assert early("<body class='x'><h1>%%TITLE%%</h1>").startswith("<body class='x'>" + EARLY)
+
+
+@pytest.mark.parametrize(
+    ("template", "before"),
+    [
+        ('<body data-label="a > b"><h1>%%TITLE%%</h1>', '<body data-label="a > b">'),
+        ("<body data-label='a > b'><h1>%%TITLE%%</h1>", "<body data-label='a > b'>"),
+        ("<HEAD lang=en><title>x</title>", "<HEAD lang=en>"),
+        ("<header>h</header><body><h1>%%TITLE%%</h1>", "<header>h</header><body>"),
+        ("<!DOCTYPE html>\n<h1>%%TITLE%%</h1>", "<!DOCTYPE html>"),
+        ("<h1>%%TITLE%%</h1>", ""),
+    ],
+)
+def test_the_redirect_script_goes_after_the_whole_opening_tag_or_the_doctype(template, before):
+    assert early(template).startswith(before + EARLY)
 
 
 def test_a_normal_page_has_its_redirect_before_its_content_not_after_it():

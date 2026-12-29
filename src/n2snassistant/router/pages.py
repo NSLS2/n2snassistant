@@ -215,7 +215,24 @@ COPY_SCRIPT = """
 """
 
 MARKERS = re.compile(r"%%(TITLE|BODY|SCRIPT|NAV|SCHEME|THEME)%%")
-BODY_TAG = re.compile(r"<body[^>]*>", re.IGNORECASE)
+# An opening tag, up to its closing ">" (a ">" inside a quoted attribute does not close it).
+START_TAGS = [
+    re.compile(rf"<{name}(?=[\s/>])(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", re.IGNORECASE)
+    for name in ("head", "body")
+]
+DOCTYPE = re.compile(r"\s*<!doctype[^>]*>", re.IGNORECASE)
+
+
+def early_position(template: str) -> int:
+    """Where a script goes to run before any of the page can be painted: after the
+    <head> tag, else the <body> tag, else the doctype (a script before it would
+    put the browser in quirks mode), else the start of the document."""
+    for tag in START_TAGS:
+        found = tag.search(template)
+        if found:
+            return found.end()
+    found = DOCTYPE.match(template)
+    return found.end() if found else 0
 
 
 def render(
@@ -227,11 +244,9 @@ def render(
     scheme: str = "",
     early: str = "",
 ) -> str:
-    # `early` goes right after the <body> tag (the start of the document if the
-    # template has none), so it runs before any of the page can be painted.
+    # `early` runs before any of the page can be painted.
     if early:
-        found = BODY_TAG.search(template)
-        at = found.end() if found else 0
+        at = early_position(template)
         template = template[:at] + early + template[at:]
     # One pass, so a marker inside the body or title is not replaced again.
     values = {

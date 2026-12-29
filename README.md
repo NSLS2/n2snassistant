@@ -416,16 +416,17 @@ bar). Any other value, such as `?scheme=system`, removes the cookie, and the
 page follows the system's `prefers-color-scheme`.
 
 On a normal page that has an app version (`/`, `/_assistant/server` and
-`/_assistant/connections`, a GET that worked), the router adds a small script right
-after the template's `<body>` tag (before any of the page, so nothing can be
-painted first): in an installed app window (`display-mode: standalone`,
-`minimal-ui` or `window-controls-overlay`) it moves to the app version. A
-`scheme` parameter in the address goes with it (`?scheme=dark` stays
-`?scheme=dark`); no other parameter does. The page is hidden, in the app's
-background colour (the scheme in the address, else the saved one, else the
-system's), while the app page is fetched (a failed move shows it again, as it
-was, after 3 s), so the site's page does not flash first. A browser tab is left
-alone. A site template needs nothing for this.
+`/_assistant/connections`, a GET that worked), the router adds a small script
+right after the template's `<head>` tag (else its `<body>` tag, else its
+doctype), so it runs before any of the page and nothing can be painted first:
+in an installed app window (`display-mode: standalone`, `minimal-ui` or
+`window-controls-overlay`) it moves to the app version. A `scheme` parameter in
+the address goes with it (`?scheme=dark` stays `?scheme=dark`); no other
+parameter does. The page is hidden, in the app's background colour (the scheme
+in the address, else the saved one, else the system's), while the app page is
+fetched (a failed move shows it again, as it was, after 3 s), so the site's
+page does not flash first. A browser tab is left alone. A site template needs
+nothing for this.
 
 ### The Server page
 
