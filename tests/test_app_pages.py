@@ -113,6 +113,20 @@ def test_only_a_get_of_a_page_with_an_app_version_moves_into_the_app():
     assert app_redirect("/_assistant/open") == ""
 
 
+def test_the_page_is_hidden_in_the_app_colour_while_the_app_page_is_fetched():
+    script = app_redirect("/_assistant/connections")
+    assert script.index('style.visibility = "hidden"') < script.index("location.replace")
+    assert '"#11181c" : "#f3f6f7"' in script and "prefers-color-scheme: dark" in script
+    assert 'style.visibility = ""' in script  # a failed move shows the page again
+
+
+def test_the_connection_panels_are_two_across_and_one_on_a_narrow_window():
+    css = APP_TEMPLATE
+    assert ".panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" in css
+    assert "@media (max-width: 52em) { .panels { grid-template-columns: minmax(0, 1fr); } }" in css
+    assert "main:has(.panels) { max-width: 70em; }" in css
+
+
 def fake(path, method="GET", cookie="", connections=None, status_args=None):
     out = {}
     handler = SimpleNamespace(

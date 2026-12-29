@@ -956,7 +956,9 @@ def main() -> int:
     r = s.get(ROUTER + PAGE)
     check(
         "the normal connections page moves into the app window, and is not the app template",
-        'location.replace("/_assistant/app/connections"' in r.text and 'class="bar"' not in r.text,
+        'location.replace("/_assistant/app/connections"' in r.text
+        and 'visibility = "hidden"' in r.text
+        and 'class="bar"' not in r.text,
         r.text[-300:],
     )
     r = s.get(app + "/connections?scheme=dark")
@@ -966,6 +968,7 @@ def main() -> int:
         and 'class="bar"' in r.text
         and '<html lang="en" data-scheme="dark">' in r.text
         and "E2E site" not in r.text
+        and '<div class="panels">' in r.text
         and "Connected as" in r.text,
         f"{r.status_code} {r.text[:300]}",
     )

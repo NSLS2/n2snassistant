@@ -144,7 +144,9 @@ class ConnectionsPage(ConnectionBase):
             "<p>Connect your own accounts so the assistant can use them for you. Each "
             "connection is optional and yours alone, and only reads unless it says "
             "otherwise.</p>"
+            + '<div class="panels">'
             + "".join(sections)
+            + "</div>"
             + '<div class="actions"><a class="button reversed" href="/">Home</a>'
             '<a class="button" href="/_assistant/open">Open the assistant</a></div>',
         )

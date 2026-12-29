@@ -395,7 +395,8 @@ forms work the same.
 
 An installed app (a PWA) opens the same pages in `APP_TEMPLATE`
 (`router/pages.py`), built in and the same for every site: a slim bar with
-Home, Connections and Server, one column, and no site header, footer or sidebar.
+Home, Connections and Server, one column (the Connections panels are two
+across on a wide window), and no site header, footer or sidebar.
 They are at `/_assistant/app/` (a compact start page), `/_assistant/app/connections`
 and `/_assistant/app/server`, and so are their forms (`.../<provider>/connect`,
 `renew`, `disconnect`, `.../server`, `.../project`). They are the same handlers
@@ -419,8 +420,11 @@ On a normal page that has an app version (`/`, `/_assistant/server` and
 `%%SCRIPT%%`: in an installed app window (`display-mode: standalone`,
 `minimal-ui` or `window-controls-overlay`) it moves to the app version. A
 `scheme` parameter in the address goes with it (`?scheme=dark` stays
-`?scheme=dark`); no other parameter does. A browser tab is left alone. A site
-template needs nothing for this beyond the `%%SCRIPT%%` marker it has already.
+`?scheme=dark`); no other parameter does. The page is hidden, in the app's
+background colour, while the app page is fetched (a failed move shows it again
+after 3 s), so the site's page does not flash first. A browser tab is left
+alone. A site template needs nothing for this beyond the `%%SCRIPT%%` marker it
+has already.
 
 ### The Server page
 

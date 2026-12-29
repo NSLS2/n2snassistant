@@ -319,6 +319,7 @@ body { margin: 0; background: var(--bg); color: var(--text);
 .bar nav a[aria-current] { background: rgba(255,255,255,.2); opacity: 1; }
 @media (max-width: 32em) { .bar strong { display: none; } .bar nav a { padding: .2em .6em; } }
 main { max-width: 46em; margin: 0 auto; padding: .5em 1em 3em; }
+main:has(.panels) { max-width: 70em; }
 h1 { margin: .7em 0 .5em; font-size: 1.5em; }
 h3 { margin: 0 0 .4em; }
 a { color: var(--link); }
@@ -336,6 +337,8 @@ code { padding: 0 .3em; background: var(--code); border-radius: 4px; }
 .panel, .boxed, .starting { padding: .6em 1.1em; margin: 0 0 1em; background: var(--surface);
   border: 1px solid var(--border); border-radius: 10px; }
 .boxed.warn { background: var(--warn-bg); border-color: var(--warn-border); }
+.panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1em; }
+@media (max-width: 52em) { .panels { grid-template-columns: minmax(0, 1fr); } }
 .boxed p:last-child, .panel p:last-child { margin-bottom: .6em; }
 table.status { width: 100%; margin: 0 0 1.2em; border-collapse: collapse;
   background: var(--surface); border: 1px solid var(--border); }
@@ -400,13 +403,21 @@ APP_TEMPLATE = (
 )
 
 # In the installed app window, a page that has an app version moves to it,
-# taking the scheme (only) along: the app page is the one that reads it.
+# taking the scheme (only) along: the app page is the one that reads it. The page
+# is hidden (in the app's background colour) while the app page is fetched, or the
+# site's page would show until it arrives; a failed move shows it after 3 s.
 APP_REDIRECT = """
 <script>
 if (["standalone", "minimal-ui", "window-controls-overlay"].some(function (mode) {
   return matchMedia("(display-mode: " + mode + ")").matches;
 })) {
   var scheme = new URLSearchParams(location.search).get("scheme");
+  var dark = scheme === "dark" ||
+    (scheme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+  var root = document.documentElement;
+  root.style.visibility = "hidden";
+  root.style.background = dark ? "#11181c" : "#f3f6f7";
+  setTimeout(function () { root.style.visibility = ""; }, 3000);
   location.replace(%TARGET% + (scheme === null ? "" : "?scheme=" + encodeURIComponent(scheme)));
 }
 </script>
