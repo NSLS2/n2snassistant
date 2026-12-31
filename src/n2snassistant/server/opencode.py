@@ -222,6 +222,10 @@ class OpenCodeProxyHandler(SuperviseAndProxyHandler):
                 env[self.assistant.token_file_env] = (
                     f"{self.assistant.creds_dir}/{self.assistant.signin_api}/token"
                 )
+        if self.assistant.redirect_uri:
+            # The router's own address, for the assistant-info plugin's buttons.
+            parsed = urllib.parse.urlparse(self.assistant.redirect_uri)
+            env["N2SN_ROUTER_URL"] = f"{parsed.scheme}://{parsed.netloc}"
         return env
 
     def get_timeout(self):

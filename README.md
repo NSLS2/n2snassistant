@@ -408,6 +408,12 @@ Sign-in, **Open the assistant** and the callbacks keep their paths. Nothing is
 added to the page for a site: the help text that the site template has in its
 sidebar is not shown.
 
+The OpenCode server is started with `N2SN_ROUTER_URL`, the origin of the
+router (taken from `redirect_uri`, so no extra setting). The assistant-info
+plugin reads it to show its Server, Connections and Home buttons; `bwopencode2`
+passes it into the sandbox. Sessions that are not started by the Assistant do
+not have it.
+
 The colours follow the OpenCode theme. A link with `?scheme=light` or
 `?scheme=dark` (the assistant-info plugin adds it when it opens a page) sets the
 `assistant-scheme` cookie (`HttpOnly`, 30 days, path `/`), and the page is
