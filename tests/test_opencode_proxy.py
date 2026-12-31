@@ -400,6 +400,24 @@ def cmd_handler(versions_dir=""):
     return handler
 
 
+def env_handler(redirect_uri):
+    handler = object.__new__(OpenCodeProxyHandler)
+    handler.state = {"password": "pw", "port": 4000}
+    handler.assistant = SimpleNamespace(creds_dir="", redirect_uri=redirect_uri)
+    return handler
+
+
+def test_the_sandbox_is_told_the_routers_address():
+    env = OpenCodeProxyHandler.get_env(
+        env_handler("https://assistant.example.org/_assistant/signin/callback")
+    )
+    assert env["N2SN_ROUTER_URL"] == "https://assistant.example.org"
+
+
+def test_no_router_address_without_a_redirect_uri():
+    assert "N2SN_ROUTER_URL" not in OpenCodeProxyHandler.get_env(env_handler(""))
+
+
 def test_the_launcher_starts_python_isolated(tmp_path, monkeypatch):
     # Python finds the module before launch removes the Hub credentials: only
     # in the installed packages, not in the working directory.
